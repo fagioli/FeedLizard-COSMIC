@@ -22,7 +22,7 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="1.0.0-beta.1" date="2026-12-11" type="development">
+    <release version="1.0.0-beta.2" date="2026-12-11" type="development">
       <description><p>First native COSMIC beta with an adaptive library, offline reading, and three reading modes.</p></description>
     </release>
   </releases>

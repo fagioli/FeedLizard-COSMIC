@@ -150,7 +150,9 @@ jobs:
       - name: Build native package against Debian 13 libraries
         env:
           FEEDLIZARD_SUPPORT_LIGHTNING_ADDRESS: youngerfox798@walletofsatoshi.com
-        run: scripts/build-deb.sh dist
+        run: |
+          cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+          scripts/build-deb.sh dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: deb-${{ matrix.arch }}
@@ -174,6 +176,10 @@ jobs:
     env:
       DEBIAN_FRONTEND: noninteractive
     steps:
+      - name: Prepare checkout in the minimal image
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends git ca-certificates
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
         with:
@@ -181,7 +187,6 @@ jobs:
           path: dist
       - name: Install from a clean system and import subscriptions
         run: |
-          apt-get update -qq
           apt-get install -y --no-install-recommends ./dist/*.deb xvfb xauth dbus-x11 xdotool sqlite3
           xvfb-run -a dbus-run-session -- scripts/test-deb-desktop.sh
 
@@ -202,8 +207,20 @@ jobs:
           pattern: deb-*
           path: release-assets
           merge-multiple: true
-      - name: Generate checksums
-        run: cd release-assets && sha256sum FeedLizard-*.flatpak feedlizard_*.deb > SHA256SUMS
+      - name: Verify both architectures and generate checksums
+        working-directory: release-assets
+        env:
+          VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          for arch in amd64 arm64; do
+            packages=(feedlizard_*_"${arch}".deb)
+            test "${#packages[@]}" -eq 1
+            test "$(dpkg-deb -f "${packages[0]}" Architecture)" = "$arch"
+            deb_version=$(dpkg-deb -f "${packages[0]}" Version)
+            test "${deb_version%-*}" = "${VERSION/-/\~}"
+          done
+          sha256sum "FeedLizard-$VERSION-"{x86_64,aarch64}.flatpak feedlizard_*.deb > SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq 4
       - name: Publish release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.4.1
         with:

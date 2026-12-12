@@ -8,6 +8,20 @@ spread when you want to settle into a long read.
 Your library lives on your computer. There’s no account to create, no advertising
 and no telemetry.
 
+## Install the Linux beta
+
+[Download FeedLizard from GitHub Releases](https://github.com/fagioli/FeedLizard-COSMIC/releases).
+Choose one package for your computer. For most desktops, start with the Flatpak.
+
+| Processor | Flatpak | Debian 13 or Ubuntu 26.04 |
+| --- | --- | --- |
+| Intel or AMD, 64-bit | `x86_64.flatpak` | `amd64.deb` |
+| ARM, 64-bit | `aarch64.flatpak` | `arm64.deb` |
+
+The [installation guide](docs/DISTRIBUTION.md) covers verification and setup.
+Please [report bugs](https://github.com/fagioli/FeedLizard-COSMIC/issues) with
+your distribution, desktop, package and steps to reproduce the problem.
+
 ![FeedLizard showing subscriptions, the article list and the reader side by side](docs/screenshots/feedlizard-library.png)
 
 [Light appearance](docs/screenshots/feedlizard-light.png) · [First launch](docs/screenshots/feedlizard-welcome.png)
