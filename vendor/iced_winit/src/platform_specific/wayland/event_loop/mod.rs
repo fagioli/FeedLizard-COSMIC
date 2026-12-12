@@ -51,6 +51,7 @@ use state::{FrameStatus, SctkWindow, send_event};
 use std::{
     collections::{HashMap, HashSet},
     fmt::Debug,
+    sync::{Arc, atomic::{AtomicBool, Ordering}},
 };
 use log::error;
 use wayland_backend::client::Backend;
@@ -79,13 +80,42 @@ pub enum Error {
     NoWaylandDisplay,
 }
 
+// The thread borrows winit's display via Backend::from_foreign_display.
+// Keep the join handle on the owning thread for the display's full lifetime.
+#[derive(Debug)]
+pub(crate) struct Worker {
+    pub(crate) sender: calloop::channel::Sender<super::Action>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<Result<(), Error>>>,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        // Windows hold more senders. Explicitly wake dispatch(None) instead
+        // of waiting for the last clone to close the channel.
+        _ = self.sender.send(super::Action::Shutdown);
+        if let Some(thread) = self.thread.take() {
+            match thread.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => log::error!("SCTK thread failed: {e:?}"),
+                Err(_) => log::error!("SCTK thread panicked"),
+            }
+        }
+    }
+}
+
 struct ExitNotifier {
+    stop: Arc<AtomicBool>,
     sender: mpsc::UnboundedSender<Control>,
     proxy: winit::event_loop::EventLoopProxy,
 }
 
 impl Drop for ExitNotifier {
     fn drop(&mut self) {
+        if self.stop.load(Ordering::Acquire) || self.sender.is_closed() {
+            return;
+        }
         _ = self.sender.unbounded_send(Control::Crash(
             crate::Error::EventLoop(winit::error::EventLoopError::ExitFailure(
                 1,
@@ -101,7 +131,7 @@ impl SctkEventLoop {
         proxy: winit::event_loop::EventLoopProxy,
         display: OwnedDisplayHandle,
     ) -> Result<
-        calloop::channel::Sender<super::Action>,
+        Worker,
         Box<dyn std::any::Any + std::marker::Send>,
     > {
         let Ok(dh) = display.display_handle() else {
@@ -121,9 +151,18 @@ impl SctkEventLoop {
         let connection = Connection::from_backend(backend);
 
         let (action_tx, action_rx) = calloop::channel::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
         let res: std::thread::JoinHandle<Result<(), Error>> =
             std::thread::spawn(move || {
-                let mut _exit_notifier = None;
+                let _exit_notifier = ExitNotifier {
+                    stop: stopping.clone(),
+                    sender: winit_event_sender.clone(),
+                    proxy: proxy.clone(),
+                };
+                if stopping.load(Ordering::Acquire) {
+                    return Ok(());
+                }
                 let _display = connection.display();
                 let (globals, event_queue) =
                     registry_queue_init(&connection).map_err(Error::Global)?;
@@ -139,6 +178,7 @@ impl SctkEventLoop {
                     state.about_to_wait_needed = true;
                     match event {
                         calloop::channel::Event::Msg(e) => match e {
+                            super::Action::Shutdown => {}
                             crate::platform_specific::Action::Action(a) => {
                                 if let Err(err) = state.handle_action(a) {
                                     log::warn!("{err:?}");
@@ -330,7 +370,7 @@ impl SctkEventLoop {
                         }
                     }
                 })
-                .unwrap();
+                .map_err(|e| Error::Calloop(e.error))?;
                 let wayland_source =
                     WaylandSource::new(connection.clone(), event_queue);
 
@@ -346,7 +386,7 @@ impl SctkEventLoop {
                 let _wayland_source_dispatcher = event_loop
                     .handle()
                     .register_dispatcher(wayland_dispatcher.clone())
-                    .unwrap();
+                    .map_err(Error::Calloop)?;
 
                 let (viewporter_state, fractional_scaling_manager) =
                     match FractionalScalingManager::new(&globals, &qh) {
@@ -521,7 +561,7 @@ impl SctkEventLoop {
 
                 log::info!("SCTK setup complete.");
                 loop {
-                    if state.state.events_sender.is_closed() {
+                    if stopping.load(Ordering::Acquire) || state.state.events_sender.is_closed() {
                         return Ok(());
                     }
                     // Idle wakeups skip AboutToWait so it can't pile up.
@@ -547,11 +587,10 @@ impl SctkEventLoop {
                         state.event_loop.dispatch(None, &mut state.state)
                     {
                         log::error!("SCTK dispatch error: {err}");
-                        _exit_notifier = Some(ExitNotifier {
-                            sender: state.state.events_sender.clone(),
-                            proxy: state.state.proxy.clone(),
-                        });
                         return Err(Error::Calloop(err));
+                    }
+                    if stopping.load(Ordering::Acquire) {
+                        return Ok(());
                     }
                     let had_events = !state.state.sctk_events.is_empty();
                     let mut wake_up = had_events;
@@ -623,17 +662,10 @@ impl SctkEventLoop {
                 }
             });
 
-        if res.is_finished() {
-            log::warn!("SCTK thread finished.");
-            match res.join() {
-                Ok(_) => Ok(action_tx),
-                Err(e) => {
-                    log::error!("SCTK thread exited with error: {e:?}");
-                    return Err(e);
-                }
-            }
-        } else {
-            Ok(action_tx)
-        }
+        Ok(Worker {
+            sender: action_tx,
+            stop,
+            thread: Some(res),
+        })
     }
 }

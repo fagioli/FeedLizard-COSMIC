@@ -1,0 +1,24 @@
+# Temporary Wayland shutdown fix
+
+This directory contains the MIT-licensed [Iced winit runtime](https://github.com/pop-os/iced/tree/911a6de5231e41549506906a24b64a4b4520494b/winit)
+from the Iced submodule of libcosmic `b713738bb8d950d951d95b7b4b56da9839bffd73`.
+The package manifest expands the upstream workspace settings and uses the
+same locked libcosmic source for its sibling crates. See [LICENSE](LICENSE).
+
+The patch addresses [libcosmic issue 1490](https://github.com/pop-os/libcosmic/issues/1490)
+and a separate panic when an exit arrives during window creation.
+
+- `src/platform_specific/wayland/event_loop/mod.rs` owns the SCTK thread.
+  Shutdown wakes a blocked dispatch and joins the thread before winit
+  disconnects the display. Unexpected startup and dispatch failures notify
+  the main event loop.
+- `src/platform_specific/wayland/mod.rs` keeps the worker and its sender
+  together and releases the display handle last.
+- `src/lib.rs` checks for exit on each poll. A nested window callback can
+  finish the instance before its caller resumes.
+
+When updating libcosmic, check these fixes against the new Iced revision.
+Once upstream covers these cases, remove this directory, the Cargo patch and
+workspace exclusion, and the Flatpak workflow path filter. Refresh the lockfile
+and Flatpak sources, rebuild, then repeat `scripts/test-wayland-quit.sh` on
+COSMIC. Also test quitting by keyboard and closing the main window.

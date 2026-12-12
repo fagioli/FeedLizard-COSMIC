@@ -373,7 +373,9 @@ where
             if let Some(event) = event {
                 self.sender.start_send(event).expect("Send event");
             }
-            loop {
+            // Window creation can recursively process an exit request. Do
+            // not poll the completed instance again in the outer callback.
+            while !event_loop.exiting() {
                 let poll = self.instance.as_mut().poll(&mut self.context);
 
                 match poll {

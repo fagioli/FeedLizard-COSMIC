@@ -1,4 +1,5 @@
 [workspace]
+exclude = ["vendor/iced_winit"]
 members = [
     "crates/feedlizard-core",
     "crates/feedlizard-storage",
@@ -16,6 +17,11 @@ resolver = "2"
 
 [workspace.package]
 version = "1.0.0-beta.3"
+
+# Keep the borrowed Wayland display alive through worker shutdown.
+# See vendor/iced_winit/FEEDLIZARD.md and pop-os/libcosmic#1490.
+[patch."https://github.com/pop-os/libcosmic"]
+iced_winit = { path = "vendor/iced_winit" }
 
 # Unoptimized software rendering can take longer than the wheel debounce
 # interval on a virtual desktop. Keep application code easy to debug.

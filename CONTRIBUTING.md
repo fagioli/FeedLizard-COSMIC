@@ -65,6 +65,11 @@ keyboard focus and accessible labels. Try the workflow with an empty library
 and again with subscriptions. For reader changes, include long articles,
 an image, inline links, the largest text setting and resizing in Pages.
 
+For window or launcher changes, run `scripts/test-wayland-quit.sh` after a
+debug build on COSMIC. It opens and closes the reader repeatedly on an
+isolated session bus with a temporary library. It requires `dbus-run-session`,
+`gdbus` and GNU coreutils.
+
 Before submitting a change, run the workspace checks from the repository root.
 
 ```sh
