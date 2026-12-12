@@ -12,6 +12,11 @@ and no telemetry.
 
 ## Install the Linux beta
 
+**Upgrading from Beta 3 or earlier?** Quit FeedLizard and
+[back up your library folder](docs/DISTRIBUTION.md#repository-retention-and-rollback)
+before opening Beta 4. It upgrades your library automatically. You’ll need
+the backup to go back to an earlier version.
+
 [Download FeedLizard from GitHub Releases](https://github.com/fagioli/FeedLizard-COSMIC/releases).
 Choose one package for your computer. For most desktops, start with the Flatpak.
 
@@ -107,10 +112,6 @@ Relays can see metadata such as the public key and timing, and may discard
 backups. See the [snapshot protocol](docs/NOSTR_BACKUP_PROTOCOL.md) for details.
 
 ## Build from source
-
-**Testing alongside Beta 3?** Quit FeedLizard and back up the data directory
-before opening your library with this build. It upgrades the database to
-schema 4, which Beta 3 cannot open. See the [rollback notes](docs/DISTRIBUTION.md#repository-retention-and-rollback).
 
 Use Rust 1.93 or newer on a Linux desktop running Wayland or X11.
 On Fedora, install the build dependencies with

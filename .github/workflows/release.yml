@@ -221,12 +221,22 @@ jobs:
           done
           sha256sum "FeedLizard-$VERSION-"{x86_64,aarch64}.flatpak feedlizard_*.deb > SHA256SUMS
           test "$(wc -l < SHA256SUMS)" -eq 4
+      - name: Use prepared release notes when available
+        id: notes
+        env:
+          VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          notes="docs/releases/$VERSION.md"
+          if [[ -s "$notes" ]]; then
+            echo "path=$notes" >> "$GITHUB_OUTPUT"
+          fi
       - name: Publish release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.4.1
         with:
           prerelease: ${{ contains(needs.metadata.outputs.version, '-') }}
           name: FeedLizard Linux ${{ needs.metadata.outputs.display-version }}
-          generate_release_notes: true
+          body_path: ${{ steps.notes.outputs.path }}
+          generate_release_notes: ${{ steps.notes.outputs.path == '' }}
           files: |
             release-assets/FeedLizard-*.flatpak
             release-assets/feedlizard_*.deb

@@ -22,6 +22,13 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.0-beta.4" date="2026-12-12" type="development">
+      <description>
+        <p>Before upgrading, quit FeedLizard and back up your library folder. Beta 4 upgrades the library on first launch. Earlier versions cannot open it after the upgrade.</p>
+        <p>FeedLizard has a new lizard icon. The COSMIC panel badge stays centered, and a shortcut to a deleted folder can no longer open a different folder.</p>
+        <p>This update fixes a crash when quitting on Wayland and gives pending library changes time to save. A failed subscription no longer interrupts an ongoing refresh.</p>
+      </description>
+    </release>
     <release version="1.0.0-beta.3" date="2026-12-11" type="development">
       <description>
         <p>The Debian package now includes an optional COSMIC panel applet with live unread counts, folder shortcuts and a refresh button.</p>
