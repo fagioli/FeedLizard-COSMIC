@@ -231,7 +231,7 @@ jobs:
             echo "path=$notes" >> "$GITHUB_OUTPUT"
           fi
       - name: Publish release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.4.1
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v2.4.1
         with:
           prerelease: ${{ contains(needs.metadata.outputs.version, '-') }}
           name: FeedLizard Linux ${{ needs.metadata.outputs.display-version }}
