@@ -16,10 +16,12 @@ root=${DESTDIR:-}$prefix
 id=io.github.feedlizard.FeedLizardApplet
 exe=$root/bin/feedlizard-applet
 entry=$root/share/applications/$id.desktop
-icon=$root/share/icons/hicolor/512x512/apps/$id.png
+icons=$root/share/icons/hicolor
+svg=$icons/scalable/apps/$id.svg
+png=$icons/512x512/apps/$id.png
 
 if [[ ${1:-} == --uninstall ]]; then
-    rm -f -- "$entry" "$icon" "$exe"
+    rm -f -- "$entry" "$svg" "$png" "$exe"
     exit
 fi
 
@@ -37,5 +39,6 @@ trap 'rm -f "$desktop"' EXIT
 sed '/^Exec=/d' "data/$id.desktop" > "$desktop"
 printf 'Exec="%s"\n' "$escaped" >> "$desktop"
 install -Dm755 "$binary" "$exe"
-install -Dm644 data/io.github.feedlizard.FeedLizard.png "$icon"
+install -Dm644 data/io.github.feedlizard.FeedLizard.svg "$svg"
+install -Dm644 data/io.github.feedlizard.FeedLizard.png "$png"
 install -Dm644 "$desktop" "$entry"

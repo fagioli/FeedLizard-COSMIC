@@ -114,12 +114,7 @@ impl FeedLizard {
         let mut row = widget::Row::new()
             .align_y(Alignment::Center)
             .spacing(9)
-            .push(
-                widget::image(self.logo.clone())
-                    .width(26)
-                    .height(26)
-                    .border_radius(7.),
-            );
+            .push(widget::image(self.logo.clone()).width(26).height(26));
         if self.window_width >= 510. {
             row = row.push(text::heading("FeedLizard"));
         }

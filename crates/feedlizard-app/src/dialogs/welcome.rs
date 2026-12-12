@@ -46,12 +46,7 @@ pub fn welcome(size: Size) -> Element<'static, Msg> {
         .width(Fill)
         .max_width(465.0);
     if !wide {
-        content = content.push(
-            w::image(ICON.clone())
-                .width(74.0)
-                .height(74.0)
-                .border_radius(17.0),
-        );
+        content = content.push(w::image(ICON.clone()).width(74.0).height(74.0));
     }
     content = content
         .push(text::title1("FeedLizard"))

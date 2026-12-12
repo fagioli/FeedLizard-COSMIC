@@ -37,6 +37,7 @@ LAUNCH
 chmod 755 "$root/usr/bin/feedlizard"
 install -Dm644 "data/$app_id.desktop" "$root/usr/share/applications/$app_id.desktop"
 install -Dm644 "data/$app_id.metainfo.xml" "$root/usr/share/metainfo/$app_id.metainfo.xml"
+install -Dm644 "data/$app_id.svg" "$root/usr/share/icons/hicolor/scalable/apps/$app_id.svg"
 install -Dm644 "data/$app_id.png" "$root/usr/share/icons/hicolor/512x512/apps/$app_id.png"
 docs=$root/usr/share/doc/feedlizard
 install -Dm644 LICENSE "$docs/copyright"

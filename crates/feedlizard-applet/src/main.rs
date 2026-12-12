@@ -102,7 +102,13 @@ impl cosmic::Application for Applet {
                 {
                     self.notice = None;
                 }
+                let badge_changed = self.status.panel_badge() != status.panel_badge();
                 self.status = status;
+                if badge_changed {
+                    // COSMIC measures the previous layout before applying a bus update.
+                    // Give it another turn to resize even when the pointer is idle.
+                    return Task::perform(tokio::task::yield_now(), |()| cosmic::Action::None);
+                }
             }
             Message::Surface(action) => {
                 return cosmic::task::message(cosmic::Action::Surface(action));
@@ -164,4 +170,33 @@ impl cosmic::Application for Applet {
 
 async fn tokio_sleep() {
     tokio::time::sleep(Duration::from_secs(2)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cosmic::Application;
+    use feedlizard_integration::IntegrationState;
+
+    #[test]
+    fn panel_remeasures_on_badge_changes_without_pointer_input() {
+        let (mut applet, _startup) = Applet::init(Core::default(), ());
+        let live = |total_unread| {
+            Status::Live(
+                ":1.7".into(),
+                IntegrationState {
+                    protocol_version: 1,
+                    total_unread,
+                    folders: vec![],
+                },
+            )
+        };
+        let mut resized = |status| applet.update(Message::Status(status)).units() > 0;
+        assert!(!resized(live(0)));
+        assert!(resized(live(9)));
+        assert!(resized(live(10)));
+        assert!(resized(live(100)));
+        assert!(!resized(live(101))); // Both display 99+.
+        assert!(resized(Status::Offline));
+    }
 }

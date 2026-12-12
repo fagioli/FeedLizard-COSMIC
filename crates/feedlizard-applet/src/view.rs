@@ -54,6 +54,15 @@ fn badge(n: i64) -> Option<String> {
     }
 }
 
+impl Status {
+    pub(super) fn panel_badge(&self) -> Option<String> {
+        match self {
+            Self::Live(_, state) => badge(state.total_unread),
+            Self::Offline | Self::Unavailable => None,
+        }
+    }
+}
+
 fn description(n: i64) -> String {
     match n {
         0 => "All caught up".into(),
@@ -98,7 +107,6 @@ impl Applet {
         widget::image(self.logo.clone())
             .width(size)
             .height(size)
-            .border_radius(f32::from(size) * 0.24)
             .into()
     }
 
@@ -107,15 +115,14 @@ impl Applet {
         let horizontal = ctx.is_horizontal();
         let size = ctx.suggested_size(false).0;
         let (major, minor) = ctx.suggested_padding(false);
-        let (value, label) = match &self.status {
-            Status::Live(_, state) => (
-                badge(state.total_unread),
-                format!("FeedLizard · {}", description(state.total_unread)),
-            ),
-            Status::Offline => (None, "Open FeedLizard".into()),
-            Status::Unavailable => (None, "FeedLizard · Counts unavailable".into()),
+        let label = match &self.status {
+            Status::Live(_, state) => {
+                format!("FeedLizard · {}", description(state.total_unread))
+            }
+            Status::Offline => "Open FeedLizard".into(),
+            Status::Unavailable => "FeedLizard · Counts unavailable".into(),
         };
-        let indicator = value.map(|value| {
+        let indicator = self.status.panel_badge().map(|value| {
             let compact = !horizontal && size <= 24;
             widget::container(text::caption_heading(value).size(if compact { 10. } else { 12. }))
                 .padding([0, if compact { 3 } else { 5 }])

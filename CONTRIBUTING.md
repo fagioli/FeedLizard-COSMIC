@@ -32,6 +32,21 @@ To try a disposable library, first close any running FeedLizard window
 and set `FEEDLIZARD_DB_PATH` to a new database path. This only redirects
 the database. The preferences, cache and desktop keyring are separate.
 
+### Launcher and panel icon
+
+The reader and panel applet share a [scalable icon](data/io.github.feedlizard.FeedLizard.svg).
+Both programs also embed a transparent 512 × 512 PNG.
+After changing the SVG, regenerate the PNG with ImageMagick and librsvg.
+
+```sh
+icon=data/io.github.feedlizard.FeedLizard
+magick -background none -density 384 "RSVG:$icon.svg" -strip \
+  -define png:exclude-chunks=date,time -depth 8 "PNG32:$icon.png"
+```
+
+Check both formats at 24, 48 and 96 pixels on light and dark backgrounds in
+[Orbit’s icon preview](https://orbit.system76.com/develop/icon/#preview-your-own-icon).
+
 ## Focused checks
 
 For parser or storage work, add a small synthetic example to

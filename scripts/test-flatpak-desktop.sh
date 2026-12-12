@@ -10,7 +10,11 @@ if flatpak info --user "$app" >/dev/null 2>&1 || [[ -e "$root" ]]; then
     exit 1
 fi
 flatpak install --user -y --noninteractive --no-related "$(realpath "$1")"
-test -s "$(flatpak info --user --show-location "$app")/files/share/icons/Cosmic/index.theme"
+share="$(flatpak info --user --show-location "$app")/files/share"
+test -s "$share/icons/Cosmic/index.theme"
+test -s "$share/icons/hicolor/scalable/apps/$app.svg"
+test -s "$share/icons/hicolor/512x512/apps/$app.png"
+grep -Fxq "Icon=$app" "$share/applications/$app.desktop"
 database="$root/data/feedlizard/library.sqlite3"
 launcher=(flatpak run --user --file-forwarding "$app")
 # Exercise the document portal on both the first and the second invocation.

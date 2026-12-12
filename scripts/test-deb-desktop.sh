@@ -9,13 +9,18 @@ export XDG_STATE_HOME="$work/state" XDG_RUNTIME_DIR="$work/runtime"
 mkdir -m700 "$XDG_RUNTIME_DIR"
 test -s /usr/share/feedlizard/icons/Cosmic/index.theme
 applet=/usr/bin/feedlizard-applet
-entry=/usr/share/applications/io.github.feedlizard.FeedLizardApplet.desktop
-icon=/usr/share/icons/hicolor/512x512/apps/io.github.feedlizard.FeedLizardApplet.png
+app=io.github.feedlizard.FeedLizard
+entry=/usr/share/applications/${app}Applet.desktop
+icons=/usr/share/icons/hicolor
 test -x "$applet"
-test -s "$icon"
-for file in "$applet" "$entry" "$icon"; do
+for file in "$applet" "$entry" \
+    "$icons/scalable/apps/$app.svg" "$icons/scalable/apps/${app}Applet.svg" \
+    "$icons/512x512/apps/$app.png" "$icons/512x512/apps/${app}Applet.png"; do
+    test -s "$file"
     test "$(dpkg-query -S "$file")" = "feedlizard: $file"
 done
+grep -Fxq "Icon=$app" "/usr/share/applications/$app.desktop"
+grep -Fxq "Icon=${app}Applet" "$entry"
 grep -Fxq "Exec=\"$applet\"" "$entry"
 grep -Fxq 'X-CosmicApplet=true' "$entry"
 grep -Fxq 'NoDisplay=true' "$entry"

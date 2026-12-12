@@ -1,5 +1,7 @@
 # FeedLizard
 
+<img src="data/io.github.feedlizard.FeedLizard.svg" width="96" height="96" align="right" alt="">
+
 FeedLizard is a native Linux reader for RSS, Atom and JSON Feed, built with
 Rust and [libcosmic](https://github.com/pop-os/libcosmic). Follow sites in one
 inbox, search saved articles offline and switch from scrolling to a two-page
