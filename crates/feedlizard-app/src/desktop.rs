@@ -72,10 +72,15 @@ fn arguments(
             );
         }
     }
-    if out.len() > 1 && out.iter().any(|arg| arg == "--quit") {
+    validate_batch(&out)?;
+    Ok(out)
+}
+
+fn validate_batch(args: &[String]) -> Result<(), String> {
+    if args.len() > 1 && args.iter().any(|arg| arg == "--quit") {
         return Err("Use --quit on its own.".into());
     }
-    Ok(out)
+    Ok(())
 }
 
 struct Launcher(UnboundedSender<Launch>);
@@ -83,6 +88,7 @@ struct Launcher(UnboundedSender<Launch>);
 #[zbus::interface(name = "io.github.feedlizard.FeedLizard.Launcher1")]
 impl Launcher {
     fn activate(&self, args: Vec<String>) -> fdo::Result<()> {
+        validate_batch(&args).map_err(fdo::Error::InvalidArgs)?;
         let actions = args
             .iter()
             .map(|arg| Launch::parse(arg))
@@ -276,6 +282,24 @@ mod tests {
         assert!(Launch::parse("file://example.org/x").is_err());
         assert!(arguments(["--quit".into(), "--unread".into()], Path::new("/tmp")).is_err());
     }
+
+    #[test]
+    fn launcher_rejects_mixed_quit_before_forwarding_any_action() {
+        use tokio::sync::mpsc::{self, error::TryRecvError};
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let launcher = Launcher(tx);
+        for args in [["--quit", "--starred"], ["--unread", "--quit"]] {
+            assert!(matches!(
+                launcher.activate(args.into_iter().map(String::from).collect()),
+                Err(fdo::Error::InvalidArgs(_))
+            ));
+            assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
+        }
+        launcher.activate(vec!["--quit".into()]).unwrap();
+        assert_eq!(rx.try_recv(), Ok(Launch::Quit));
+    }
+
     #[test]
     fn preferences_roundtrip_and_bound_corrupt_values() {
         let path = std::env::temp_dir().join(format!("feedlizard-prefs-{}", std::process::id()));

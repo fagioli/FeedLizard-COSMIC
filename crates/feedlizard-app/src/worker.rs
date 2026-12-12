@@ -6,6 +6,7 @@ use std::{
     path::PathBuf,
     sync::mpsc::{self, Receiver, Sender},
     thread,
+    time::Duration,
 };
 use tokio::sync::mpsc as mailbox;
 
@@ -91,29 +92,56 @@ pub enum Event {
     Error(String),
 }
 
-#[derive(Clone)]
+// The reader owns the only command sender. Its drop closes the queue so
+// commands already accepted by the storage thread can finish in order.
 pub struct Worker {
-    sender: Sender<Command>,
+    sender: Option<Sender<Command>>,
+    finished: Receiver<()>,
 }
 
 impl Worker {
     pub fn start(database_path: PathBuf) -> (Self, mailbox::UnboundedReceiver<Event>) {
         let (command_sender, command_receiver) = mpsc::channel();
         let (event_sender, event_receiver) = mailbox::unbounded_channel();
-        thread::Builder::new()
+        let (done, finished) = mpsc::channel();
+        let startup_errors = event_sender.clone();
+        if let Err(error) = thread::Builder::new()
             .name("feedlizard-storage".into())
-            .spawn(move || run(database_path, command_receiver, event_sender))
-            .expect("storage worker thread starts");
+            .spawn(move || {
+                run(database_path, command_receiver, event_sender);
+                let _ = done.send(());
+            })
+        {
+            let _ = startup_errors.send(Event::Error(format!(
+                "Could not start the storage worker. {error}"
+            )));
+        }
         (
             Self {
-                sender: command_sender,
+                sender: Some(command_sender),
+                finished,
             },
             event_receiver,
         )
     }
 
     pub fn send(&self, command: Command) {
-        let _ = self.sender.send(command);
+        if let Some(sender) = &self.sender {
+            let _ = sender.send(command);
+        }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        drop(self.sender.take());
+        // Allow SQLite's five-second busy timeout plus a little time to
+        // commit and close. A blocked file import must not hang shutdown.
+        if let Err(mpsc::RecvTimeoutError::Timeout) =
+            self.finished.recv_timeout(Duration::from_secs(6))
+        {
+            eprintln!("Timed out waiting for FeedLizard to finish saving the library.");
+        }
     }
 }
 
@@ -321,4 +349,42 @@ fn unix_now() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shutdown_drains_queued_writes_before_returning() {
+        let (worker, mut events) = Worker::start(":memory:".into());
+        worker.send(Command::CreateFolder("Linux".into()));
+        worker.send(Command::LoadNavigation);
+        drop(worker);
+
+        // No polling or sleeps. The write and subsequent read must both
+        // have completed and the worker must have closed its event stream.
+        assert!(matches!(events.try_recv(), Ok(Event::Notice(_))));
+        let Event::Navigation { folders, .. } = events.try_recv().unwrap() else {
+            panic!("expected the updated library");
+        };
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].name, "Linux");
+        assert!(matches!(
+            events.try_recv(),
+            Err(mailbox::error::TryRecvError::Disconnected)
+        ));
+    }
+
+    #[test]
+    fn shutdown_handles_database_open_failure() {
+        // SQLite cannot open a directory as a database.
+        let (worker, mut events) = Worker::start(std::env::temp_dir());
+        drop(worker);
+        assert!(matches!(events.try_recv(), Ok(Event::Error(_))));
+        assert!(matches!(
+            events.try_recv(),
+            Err(mailbox::error::TryRecvError::Disconnected)
+        ));
+    }
 }

@@ -437,6 +437,7 @@ impl FeedLizard {
     }
     pub fn network_event(&mut self, event: network_worker::Event) -> Job {
         use network_worker::Event;
+        let automatic = finish_refresh(&event, &mut self.refreshing, &mut self.automatic);
         match event {
             Event::FeedAdded { feed_id, articles } => {
                 self.worker.send(Command::LoadNavigation);
@@ -472,8 +473,6 @@ impl FeedLizard {
                 });
             }
             Event::RefreshComplete(result) => {
-                self.refreshing = false;
-                let automatic = std::mem::take(&mut self.automatic);
                 let counts = match result {
                     Ok(data) => data,
                     Err(err) => return self.toast(err),
@@ -525,14 +524,28 @@ impl FeedLizard {
             Event::ArticleExtractionFailed { article_id, error } => {
                 self.reading.extracted(&article_id, Err(error));
             }
-            Event::Unavailable(error) | Event::Error(error) => {
-                self.refreshing = false;
-                return self.toast(error);
-            }
+            Event::Error(error) => return self.toast(error),
         }
         Task::none()
     }
 }
+
+// An earlier add or single-feed request can fail while RefreshAll is queued.
+// Only consume the automatic flag when that refresh finishes.
+fn finish_refresh(
+    event: &network_worker::Event,
+    refreshing: &mut bool,
+    automatic: &mut bool,
+) -> bool {
+    use network_worker::Event;
+    if matches!(event, Event::RefreshComplete(_)) {
+        *refreshing = false;
+        std::mem::take(automatic)
+    } else {
+        false
+    }
+}
+
 fn added(n: usize) -> String {
     match n {
         0 => "No new articles".to_owned(),
@@ -545,6 +558,20 @@ fn added(n: usize) -> String {
 mod tests {
     use super::*;
     use feedlizard_storage::ArticleScope;
+
+    #[test]
+    fn failed_add_does_not_finish_a_queued_automatic_refresh() {
+        use network_worker::Event;
+        let mut refreshing = true;
+        let mut automatic = true;
+        let failed_add = Event::Error("Could not subscribe".into());
+        finish_refresh(&failed_add, &mut refreshing, &mut automatic);
+        assert!(refreshing && automatic);
+
+        let complete = Event::RefreshComplete(Err("Offline".into()));
+        assert!(finish_refresh(&complete, &mut refreshing, &mut automatic));
+        assert!(!refreshing && !automatic);
+    }
 
     #[test]
     fn automatic_refresh_follows_the_current_list() {

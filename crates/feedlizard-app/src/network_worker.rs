@@ -54,8 +54,21 @@ pub enum Event {
         article_id: String,
         error: String,
     },
-    Unavailable(String),
     Error(String),
+}
+
+impl Command {
+    // Always finish the request that failed. In particular, a failure in the
+    // image or extraction worker must not end a concurrent feed refresh.
+    fn failed(self, error: String) -> Event {
+        match self {
+            Self::RefreshAll => Event::RefreshComplete(Err(error)),
+            Self::ExtractArticle { article_id, .. } => {
+                Event::ArticleExtractionFailed { article_id, error }
+            }
+            _ => Event::Error(error),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -100,6 +113,18 @@ impl NetworkWorker {
     }
 }
 
+fn report_unavailable(
+    commands: Receiver<Command>,
+    events: mailbox::UnboundedSender<Event>,
+    error: String,
+) {
+    for command in commands {
+        if events.send(command.failed(error.clone())).is_err() {
+            break;
+        }
+    }
+}
+
 fn run(
     database_path: PathBuf,
     commands: Receiver<Command>,
@@ -111,23 +136,21 @@ fn run(
     {
         Ok(runtime) => runtime,
         Err(error) => {
-            let _ = events.send(Event::Unavailable(format!(
-                "Network runtime failed: {error}"
-            )));
-            return;
+            return report_unavailable(
+                commands,
+                events,
+                format!("Network runtime failed: {error}"),
+            );
         }
     };
     let client = match HttpClient::new(FetchPolicy::default()) {
         Ok(client) => client,
-        Err(error) => {
-            let _ = events.send(Event::Unavailable(error.to_string()));
-            return;
-        }
+        Err(error) => return report_unavailable(commands, events, error.to_string()),
     };
     let coordinator = RefreshCoordinator::new(client.clone(), RefreshConfig::default());
     // The article extractor needs no database. Open the other workers'
     // connections only after their first request.
-    let mut connection = std::cell::LazyCell::new(|| Library::open(database_path));
+    let mut connection = None;
     while let Ok(command) = commands.recv() {
         let token = CancellationToken::default();
         if let Command::ExtractArticle { article_id, url } = command {
@@ -135,12 +158,15 @@ fn run(
             let _ = events.send(event);
             continue;
         }
-        let library = match connection.as_mut() {
-            Ok(library) => library,
-            Err(error) => {
-                let _ = events.send(Event::Unavailable(error.to_string()));
-                return;
-            }
+        let library = match &mut connection {
+            Some(library) => library,
+            None => match Library::open(&database_path) {
+                Ok(library) => connection.insert(library),
+                Err(error) => {
+                    let _ = events.send(command.failed(error.to_string()));
+                    continue;
+                }
+            },
         };
         let event = match command {
             Command::AddFeed(url) => {
@@ -276,5 +302,31 @@ fn extract(
             error: "The full article did not contain readable content".into(),
         },
         Err(error) => Event::ArticleExtractionFailed { article_id, error },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_worker_completes_every_request() {
+        let (tx, commands) = mpsc::channel();
+        let (events, mut rx) = mailbox::unbounded_channel();
+        tx.send(Command::DiscoverFavicons(vec![])).unwrap();
+        tx.send(Command::RefreshAll).unwrap();
+        tx.send(Command::ExtractArticle {
+            article_id: "story".into(),
+            url: "https://example.org/story".into(),
+        })
+        .unwrap();
+        drop(tx);
+        report_unavailable(commands, events, "Offline".into());
+        assert!(matches!(rx.try_recv(), Ok(Event::Error(_))));
+        assert!(matches!(rx.try_recv(), Ok(Event::RefreshComplete(Err(_)))));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Event::ArticleExtractionFailed { article_id, .. }) if article_id == "story"
+        ));
     }
 }
