@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.feedlizard.FeedLizard</id>
+  <name>FeedLizard</name>
+  <summary>A fast, local-first feed reader</summary>
+  <developer id="io.github.feedlizard">
+    <name>FeedLizard Project</name>
+  </developer>
+  <url type="homepage">https://github.com/fagioli/FeedLizard-COSMIC</url>
+  <url type="bugtracker">https://github.com/fagioli/FeedLizard-COSMIC/issues</url>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MPL-2.0</project_license>
+  <description>
+    <p>Follow RSS, Atom, and JSON feeds in a native Linux reader built with libcosmic. Keep your subscriptions on your device and read saved articles offline.</p>
+    <p>Discover new sites, organize feeds into folders, or import subscriptions from another reader with OPML. Search your library and star articles to keep them.</p>
+    <p>Scroll through a story, turn pages, or enter a full-screen Book view. Choose a comfortable text size and follow the system theme or select light or dark mode.</p>
+    <p>Optionally back up your subscriptions with your own Nostr key.</p>
+  </description>
+  <launchable type="desktop-id">io.github.feedlizard.FeedLizard.desktop</launchable>
+  <provides>
+    <binary>feedlizard</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.0.0-beta.1" date="2026-12-11" type="development">
+      <description><p>First native COSMIC beta with an adaptive library, offline reading, and three reading modes.</p></description>
+    </release>
+  </releases>
+</component>

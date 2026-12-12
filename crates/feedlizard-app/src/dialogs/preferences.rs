@@ -1,0 +1,156 @@
+use super::*;
+use ashpd::desktop::file_chooser::{FileFilter, OpenFileRequest, SaveFileRequest};
+
+const MINUTES: [u32; 5] = [0, 15, 30, 60, 120];
+const INTERVALS: [&str; 5] = ["Manual", "15 minutes", "30 minutes", "1 hour", "2 hours"];
+const APPEARANCES: [&str; 3] = ["System", "Light", "Dark"];
+const SUPPORT: Option<&str> = option_env!("FEEDLIZARD_SUPPORT_LIGHTNING_ADDRESS");
+
+pub(super) struct Settings {
+    pub text_size: u16,
+    pub appearance: u8,
+    pub refresh_minutes: u32,
+}
+
+async fn choose_file(export: bool) -> Msg {
+    let filter = FileFilter::new("Subscriptions")
+        .glob("*.opml")
+        .glob("*.xml")
+        .glob("*.OPML")
+        .glob("*.XML");
+    let request = if export {
+        SaveFileRequest::default()
+            .title("Export OPML")
+            .accept_label("Export")
+            .current_name("FeedLizard Subscriptions.opml")
+            .filter(filter)
+            .send()
+            .await
+    } else {
+        OpenFileRequest::default()
+            .title("Import OPML")
+            .accept_label("Import")
+            .filter(filter)
+            .filter(FileFilter::new("All files").glob("*"))
+            .send()
+            .await
+    };
+    let path = match request.and_then(|request| request.response()) {
+        Ok(files) => {
+            let Some(uri) = files.uris().first() else {
+                return Msg::FileChosen { export, path: None };
+            };
+            let Some(path) = url::Url::parse(uri.as_str())
+                .ok()
+                .and_then(|url| url.to_file_path().ok())
+            else {
+                return Msg::FileError;
+            };
+            Some(path)
+        }
+        Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => None,
+        Err(_) => return Msg::FileError,
+    };
+    Msg::FileChosen { export, path }
+}
+
+pub(super) fn pick_file(export: bool) -> Effect {
+    Effect::Task(Task::perform(choose_file(export), std::convert::identity))
+}
+
+fn choice(
+    label: &'static str,
+    labels: &'static [&'static str],
+    index: usize,
+    pick: fn(usize) -> Msg,
+) -> Element<'static, Msg> {
+    w::Row::new()
+        .align_y(Alignment::Center)
+        .spacing(8)
+        .push(text::body(label).width(Fill))
+        .push(w::dropdown(labels, Some(index), pick))
+        .into()
+}
+
+fn version() -> String {
+    env!("CARGO_PKG_VERSION")
+        .replace("-beta.", " Beta ")
+        .replace("-rc.", " RC ")
+}
+
+impl Settings {
+    pub(super) fn view(&self) -> Element<'static, Msg> {
+        let interval = MINUTES
+            .iter()
+            .position(|minutes| *minutes == self.refresh_minutes)
+            .unwrap_or_default();
+        let size = w::Row::new()
+            .align_y(Alignment::Center)
+            .spacing(10)
+            .push(text::body("Article text").width(Fill))
+            .push(text::heading(format!("{}%", self.text_size)))
+            .push(
+                button::text("Reset")
+                    .on_press_maybe((self.text_size != 100).then_some(Msg::TextSize(100))),
+            );
+        let mut content = w::Column::new().spacing(12).width(Fill)
+            .push(text::heading("Reader"))
+            .push(choice("Appearance", &APPEARANCES, self.appearance.into(), Msg::Appearance))
+            .push(size)
+            .push(w::slider(80u16..=160, self.text_size, Msg::TextSize).step(5u16))
+            .push(w::divider::horizontal::light())
+            .push(text::heading("Library"))
+            .push(choice("Refresh feeds", &INTERVALS, interval, Msg::Interval))
+            .push(text::caption("FeedLizard keeps articles for 30 days. Starred articles stay in your library."))
+            .push(w::divider::horizontal::light())
+            .push(text::heading("Subscriptions"))
+            .push(text::body("Import feeds and folders from another reader or save a portable copy."))
+            .push(w::Row::new().spacing(8)
+                .push(button::standard("Import OPML").on_press(Msg::Import))
+                .push(button::standard("Export OPML").on_press(Msg::Export)))
+            .push(button::standard("Nostr Backup…").leading_icon(w::icon::from_name("changes-prevent-symbolic")).on_press(Msg::Nostr))
+            .push(text::caption("Encrypt your subscriptions with your own Nostr key."))
+            .push(w::divider::horizontal::light())
+            .push(text::heading("Keyboard shortcuts"))
+            .push(text::body("J / K   Next or previous article     Enter   Open\nM   Read or unread     S   Star     R   Refresh\n/   Search     Esc   Back     O   Open in browser\nF   Full article     F11   Book view     ← / →   Turn page\nCtrl + Shift + C   Copy article link"))
+            .push(w::divider::horizontal::light())
+            .push(text::heading(format!("FeedLizard {}", version())))
+            .push(text::caption("Your library stays on this device. No account or telemetry."));
+        if let Some(address) = SUPPORT.filter(|address| !address.trim().is_empty()) {
+            content = content
+                .push(text::heading("Support FeedLizard"))
+                .push(text::body(format!("Bitcoin Lightning · {address}")))
+                .push(button::standard("Copy Address").on_press(Msg::CopyAddress));
+        }
+        sheet("Preferences", content, 642.0)
+            .secondary_action(close())
+            .into()
+    }
+
+    pub(super) fn update(&mut self, msg: Msg) -> Vec<Effect> {
+        match msg {
+            Msg::TextSize(value) => {
+                self.text_size = (value.clamp(80, 160) + 2) / 5 * 5;
+                vec![Effect::TextSize(self.text_size)]
+            }
+            Msg::Appearance(index) if index < APPEARANCES.len() => {
+                self.appearance = index as u8;
+                vec![Effect::Appearance(self.appearance)]
+            }
+            Msg::Interval(index) if index < MINUTES.len() => {
+                self.refresh_minutes = MINUTES[index];
+                vec![Effect::RefreshMinutes(self.refresh_minutes)]
+            }
+            Msg::CopyAddress => {
+                if let Some(address) = SUPPORT {
+                    return vec![
+                        Effect::Task(clipboard::write(address.to_owned())),
+                        Effect::Toast("Lightning address copied".into()),
+                    ];
+                }
+                vec![]
+            }
+            _ => vec![],
+        }
+    }
+}

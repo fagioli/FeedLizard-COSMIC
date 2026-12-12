@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Shared checks for the installed Debian and Flatpak apps. The calling script
+# supplies launcher, database, cold and warm based on its sandbox.
+# shellcheck disable=SC2154
+set -euo pipefail
+unset WAYLAND_DISPLAY WAYLAND_SOCKET FEEDLIZARD_DB_PATH
+start() {
+    "${launcher[@]}" "$@" &
+    pid=$!
+    window=$(timeout 90 xdotool search --sync --onlyvisible --name '^FeedLizard$' | head -1)
+    timeout 15 xdotool windowfocus --sync "$window"
+}
+forward() {
+    timeout 30 "${launcher[@]}" "$@"
+    kill -0 "$pid"
+}
+stop() {
+    timeout 30 "${launcher[@]}" --quit
+    timeout 30 tail --pid="$pid" -f /dev/null
+    wait "$pid"
+}
+expect_sql() {
+    local sql=$1 expected=$2
+    for _ in {1..120}; do
+        kill -0 "$pid"
+        if [[ -f "$database" ]] && [[ $(sqlite3 -readonly "$database" "$sql" 2>/dev/null || :) == "$expected" ]]; then
+            return
+        fi
+        sleep 0.25
+    done
+    echo "Timed out waiting for $sql to return $expected" >&2
+    return 1
+}
+start "${cold[@]}"
+expect_sql 'SELECT count(*) FROM feeds' 3
+forward "${warm[@]}"
+story="FROM articles WHERE title='Second story'"
+expect_sql "SELECT count(*) $story" 1
+forward --starred
+forward --unread
+# Let the feed worker finish refreshing the article list before using shortcuts.
+for _ in {1..30}; do
+    sleep 0.25
+    xdotool key j Return
+    [[ $(sqlite3 -readonly "$database" "SELECT is_read $story") == 1 ]] && break
+done
+expect_sql "SELECT is_read $story" 1
+sleep 0.5
+xdotool key s
+expect_sql "SELECT is_starred $story" 1
+if [[ -n "${FEEDLIZARD_QA_SCREENSHOT:-}" ]]; then
+    # The storage worker commits before the next frame is presented.
+    sleep 0.5
+    import -window "$window" "$FEEDLIZARD_QA_SCREENSHOT"
+fi
+# Shortcut letters typed into search must not act on the selected story.
+xdotool key ctrl+f
+sleep 0.5
+xdotool type 'testjkm'
+sleep 0.5
+expect_sql "SELECT is_read || is_starred $story" 11
+xdotool key Escape
+timeout 15 xdotool windowsize --sync "$window" 420 620
+forward --add-feed
+sleep 0.5
+xdotool key Escape
+stop
+
+start --starred
+expect_sql "SELECT is_read || is_starred $story" 11
+expect_sql 'PRAGMA integrity_check' ok
+stop
+echo "Passed on $(uname -m): OPML and Atom import, desktop actions, read/star, quit and relaunch."

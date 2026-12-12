@@ -1,0 +1,216 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v1.*-beta.*"
+      - "v1.*-rc.*"
+      - "v1.[0-9]+.[0-9]+"
+
+permissions:
+  contents: read
+
+jobs:
+  metadata:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      display-version: ${{ steps.version.outputs.display-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
+      - id: version
+        run: |
+          version="$(scripts/release-version.sh)"
+          display_version="$(printf '%s' "$version" | sed -E -e 's/-beta\.([0-9]+)$/ Beta \1/' -e 's/-rc\.([0-9]+)$/ RC \1/')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "display-version=$display_version" >> "$GITHUB_OUTPUT"
+
+  validate:
+    needs: metadata
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: fedora:44
+    steps:
+      - name: Install build dependencies
+        run: dnf install -y git rust cargo rustfmt clippy gcc pkgconf-pkg-config libxkbcommon-devel wayland-devel
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
+      - run: cargo fmt --check
+      - run: cargo test --locked --workspace
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo build --locked --release --workspace
+
+  flatpak:
+    needs: metadata
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
+      - name: Build release bundle
+        uses: flatpak/flatpak-github-actions/flatpak-builder@401fe28a8384095fc1531b9d320b292f0ee45adb # v6.5
+        with:
+          manifest-path: flatpak/io.github.feedlizard.FeedLizard.yml
+          bundle: FeedLizard-${{ needs.metadata.outputs.version }}-${{ matrix.arch }}.flatpak
+          upload-artifact: false
+          arch: ${{ matrix.arch }}
+          branch: release
+          cache-key: feedlizard-release-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'flatpak/io.github.feedlizard.FeedLizard.yml', 'flatpak/cargo-sources.json') }}
+          verbose: true
+      - name: Upload release bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: flatpak-${{ matrix.arch }}
+          path: FeedLizard-${{ needs.metadata.outputs.version }}-${{ matrix.arch }}.flatpak
+          if-no-files-found: error
+          retention-days: 7
+
+  desktop:
+    needs: [metadata, flatpak]
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          name: flatpak-${{ matrix.arch }}
+          path: bundles
+      - name: Install desktop test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y flatpak xdg-desktop-portal dbus-x11 xvfb xauth xdotool sqlite3 imagemagick
+          # The portal path forwarded to the sandbox uses /run/user/$UID.
+          XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export XDG_RUNTIME_DIR
+          if [[ ! -d "$XDG_RUNTIME_DIR" ]]; then
+            sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" "$XDG_RUNTIME_DIR"
+          fi
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive --no-related flathub org.freedesktop.Platform//25.08
+      - name: Test packaged desktop launch and persistence
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ needs.metadata.outputs.version }}
+          FEEDLIZARD_QA_SCREENSHOT: ${{ github.workspace }}/desktop.png
+        run: |
+          cd bundles
+          xvfb-run -a dbus-run-session -- ../scripts/test-flatpak-desktop.sh "FeedLizard-$VERSION-$ARCH.flatpak"
+      - name: Save desktop rendering
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: desktop-${{ matrix.arch }}
+          path: desktop.png
+          if-no-files-found: error
+          retention-days: 7
+
+  deb:
+    needs: metadata
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: rust:1.96-slim-trixie
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install Debian 13 build dependencies
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends git ca-certificates build-essential pkg-config libxkbcommon-dev libwayland-dev python3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
+      - name: Build native package against Debian 13 libraries
+        env:
+          FEEDLIZARD_SUPPORT_LIGHTNING_ADDRESS: youngerfox798@walletofsatoshi.com
+        run: scripts/build-deb.sh dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: deb-${{ matrix.arch }}
+          path: dist/*.deb
+          if-no-files-found: error
+
+  deb-desktop:
+    needs: deb
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: ["debian:trixie-slim", "ubuntu:26.04"]
+        arch: [x86_64, aarch64]
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.distro }}
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          name: deb-${{ matrix.arch }}
+          path: dist
+      - name: Install from a clean system and import subscriptions
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends ./dist/*.deb xvfb xauth dbus-x11 xdotool sqlite3
+          xvfb-run -a dbus-run-session -- scripts/test-deb-desktop.sh
+
+  publish:
+    needs: [metadata, validate, flatpak, desktop, deb-desktop]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          pattern: flatpak-*
+          path: release-assets
+          merge-multiple: true
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          pattern: deb-*
+          path: release-assets
+          merge-multiple: true
+      - name: Generate checksums
+        run: cd release-assets && sha256sum FeedLizard-*.flatpak feedlizard_*.deb > SHA256SUMS
+      - name: Publish release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.4.1
+        with:
+          prerelease: ${{ contains(needs.metadata.outputs.version, '-') }}
+          name: FeedLizard Linux ${{ needs.metadata.outputs.display-version }}
+          generate_release_notes: true
+          files: |
+            release-assets/FeedLizard-*.flatpak
+            release-assets/feedlizard_*.deb
+            release-assets/SHA256SUMS

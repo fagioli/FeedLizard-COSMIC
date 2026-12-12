@@ -1,0 +1,27 @@
+[Desktop Entry]
+Name=FeedLizard
+Comment=Read RSS, Atom, and JSON feeds
+Exec=feedlizard %U
+Icon=io.github.feedlizard.FeedLizard
+Terminal=false
+Type=Application
+Categories=Network;News;
+Keywords=RSS;Atom;Feeds;News;Reader;
+StartupNotify=true
+MimeType=application/rss+xml;application/atom+xml;application/feed+json;text/x-opml;
+Actions=Unread;Starred;AddFeed;
+
+[Desktop Action Unread]
+Name=Unread Articles
+Icon=mail-unread-symbolic
+Exec=feedlizard --unread
+
+[Desktop Action Starred]
+Name=Starred Articles
+Icon=starred-symbolic
+Exec=feedlizard --starred
+
+[Desktop Action AddFeed]
+Name=Add Feed…
+Icon=list-add-symbolic
+Exec=feedlizard --add-feed

@@ -1,0 +1,544 @@
+// SPDX-License-Identifier: MPL-2.0
+mod desktop;
+mod dialogs;
+mod discover_feeds;
+mod image_worker;
+mod library;
+mod media;
+mod network_worker;
+mod nostr_worker;
+mod reading;
+mod reveal;
+mod symbols;
+mod views;
+mod worker;
+
+use cosmic::{
+    Action, Application, Element, app,
+    iced::{self, Limits, Size, Subscription, Task, clipboard, widget::scrollable, window},
+    prelude::*,
+    widget::{self, nav_bar},
+};
+use desktop::{Launch, Preferences};
+use dialogs::{Dialogs, Msg as Dialog};
+use feedlizard_integration::{IntegrationAction, IntegrationHandle};
+use library::Library;
+use media::Media;
+use network_worker::{Command as Network, NetworkWorker};
+use nostr_worker::NostrWorker;
+use reading::{Msg as Read, Reading};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::mpsc;
+use worker::{Command, OwnedScope as Scope, Worker};
+
+type Job = app::Task<Message>;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    match std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(|a| a.to_str())
+    {
+        Some("--version" | "-V") => {
+            println!("FeedLizard {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some("--help" | "-h") => {
+            println!(
+                "feedlizard [--unread | --starred | --add-feed] [FILE or URL ...]\nfeedlizard --quit"
+            );
+            return Ok(());
+        }
+        _ => (),
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let (sender, launches) = mpsc::unbounded_channel();
+    let desktop::Instance::Primary(_bus) = runtime.block_on(desktop::start(sender))? else {
+        return Ok(());
+    };
+    let preferences = Preferences::load();
+    let dimension = |var, default| {
+        std::env::var(var)
+            .ok()
+            .and_then(|v| v.parse::<u16>().ok())
+            .filter(|&v| v > 0)
+            .map(f32::from)
+            .unwrap_or(default)
+    };
+    let settings = app::Settings::default()
+        .theme(preferences.theme())
+        // X11's software renderer requires a non-alpha visual.
+        .transparent(std::env::var_os("WAYLAND_DISPLAY").is_some_and(|s| !s.is_empty()))
+        .size(Size::new(
+            dimension("FEEDLIZARD_WINDOW_WIDTH", 1320.),
+            dimension("FEEDLIZARD_WINDOW_HEIGHT", 830.),
+        ))
+        .size_limits(Limits::NONE.min_width(340.).min_height(320.));
+    app::run::<FeedLizard>(settings, (preferences, launches))?;
+    Ok(())
+}
+
+struct FeedLizard {
+    core: cosmic::Core,
+    worker: Worker,
+    network: NetworkWorker,
+    nostr: NostrWorker,
+    integration: Option<IntegrationHandle>,
+    prefs: Preferences,
+    dialogs: Dialogs,
+    toasts: widget::Toasts<Message>,
+    library: Library,
+    reading: Reading,
+    media: Media,
+    // The compact layout shows a single pane at a time.
+    show_reader: bool,
+    search_focused: bool,
+    startup_error: Option<String>,
+    refreshing: bool,
+    automatic: bool,
+    window_width: f32,
+    logo: iced::widget::image::Handle,
+}
+
+#[derive(Debug, Clone)]
+enum Message {
+    Delivery(Delivery),
+    Dialog(Dialog),
+    Read(Read),
+    Select(Scope),
+    Open(String),
+    SetStar(String, bool),
+    SetRead(String, bool),
+    Copy(String),
+    Browse(String),
+    More,
+    Reload,
+    Refresh(bool),
+    Search(String),
+    SubmitSearch,
+    RestoreSelection,
+    Focus(bool),
+    Surface(cosmic::surface::Action<Message>),
+    TickSearch(u64),
+    Shortcut(views::Shortcut),
+    CloseToast(widget::ToastId),
+    BrowserResult(Result<(), String>),
+    Quit,
+}
+
+// A worker response is consumed once, even if a widget clones its message.
+// This also keeps decoded images and key material out of Debug output.
+#[derive(Clone)]
+struct Delivery(Arc<Mutex<Option<Response>>>);
+impl std::fmt::Debug for Delivery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Worker reply")
+    }
+}
+
+enum Response {
+    Launch(Launch),
+    Storage(worker::Event),
+    Network(network_worker::Event),
+    Backup(nostr_worker::Event),
+    Image(image_worker::Event),
+    Icon(image_worker::Event),
+    Desktop(IntegrationAction),
+}
+
+fn listen<T: Send + 'static>(rx: mpsc::UnboundedReceiver<T>, wrap: fn(T) -> Response) -> Job {
+    let stream = iced::futures::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|event| (event, rx))
+    });
+    Task::run(stream, move |event| {
+        Action::App(Message::Delivery(Delivery(Arc::new(Mutex::new(Some(
+            wrap(event),
+        ))))))
+    })
+}
+
+fn top(id: &'static str) -> Job {
+    scrollable::snap_to(
+        id.into(),
+        scrollable::RelativeOffset {
+            x: None,
+            y: Some(0.),
+        },
+    )
+}
+
+impl cosmic::Application for FeedLizard {
+    type Executor = cosmic::executor::Default;
+    type Flags = (Preferences, mpsc::UnboundedReceiver<Launch>);
+    type Message = Message;
+    const APP_ID: &'static str = desktop::ID;
+
+    fn core(&self) -> &cosmic::Core {
+        &self.core
+    }
+    fn core_mut(&mut self) -> &mut cosmic::Core {
+        &mut self.core
+    }
+
+    fn init(mut core: cosmic::Core, (prefs, launches): Self::Flags) -> (Self, Job) {
+        // Handle F11 as Book View instead of the framework's maximize toggle.
+        core.set_keyboard_nav(false);
+        let path = desktop::database();
+        let startup_error = path
+            .parent()
+            .and_then(|dir| std::fs::create_dir_all(dir).err())
+            .map(|err| err.to_string());
+        let (worker, storage) = Worker::start(path.clone());
+        let (network, net) = NetworkWorker::start(path.clone());
+        let (nostr, backup) = NostrWorker::start(path.clone());
+        let (tx, actions) = mpsc::unbounded_channel();
+        let integration = feedlizard_integration::start_service(path, tx).ok();
+        let (media, images, icons) = Media::start();
+        let mut reading = Reading::default();
+        reading.zoom = prefs.zoom;
+        let mut app = Self {
+            core,
+            prefs,
+            worker,
+            network,
+            nostr,
+            integration,
+            media,
+            reading,
+            library: Library::default(),
+            dialogs: Dialogs::default(),
+            toasts: widget::Toasts::new(Message::CloseToast),
+            search_focused: false,
+            show_reader: false,
+            refreshing: false,
+            automatic: false,
+            startup_error,
+            window_width: 1320.,
+            logo: iced::widget::image::Handle::from_bytes(
+                include_bytes!("../../../data/io.github.feedlizard.FeedLizard.png").as_slice(),
+            ),
+        };
+        app.reload_all();
+        let title = app
+            .core
+            .main_window_id()
+            .map(|id| app.set_window_title("FeedLizard".into(), id))
+            .unwrap_or_default();
+        (
+            app,
+            Task::batch([
+                title,
+                listen(launches, Response::Launch),
+                listen(storage, Response::Storage),
+                listen(net, Response::Network),
+                listen(backup, Response::Backup),
+                listen(images, Response::Image),
+                listen(icons, Response::Icon),
+                listen(actions, Response::Desktop),
+            ]),
+        )
+    }
+
+    fn nav_model(&self) -> Option<&nav_bar::Model> {
+        (self.library.ready && !self.reading.book && !self.library.feeds.is_empty())
+            .then_some(&self.library.nav)
+    }
+    fn nav_context_menu(&self) -> Option<Vec<widget::menu::Tree<Action<Message>>>> {
+        Some(self.navigation_menu())
+    }
+    fn on_nav_select(&mut self, id: nav_bar::Id) -> Job {
+        if let Some(scope) = self.library.nav.data::<Scope>(id).cloned() {
+            self.select(scope)
+        } else {
+            Task::none()
+        }
+    }
+    fn header_start(&self) -> Vec<Element<'_, Message>> {
+        self.brand()
+    }
+    fn header_end(&self) -> Vec<Element<'_, Message>> {
+        self.toolbar()
+    }
+    fn on_window_resize(&mut self, _: window::Id, w: f32, _: f32) {
+        self.window_width = w / self.core.scale_factor();
+    }
+    fn dialog(&self) -> Option<Element<'_, Message>> {
+        self.dialogs
+            .view()
+            .map(|dialog| dialog.map(Message::Dialog))
+    }
+    fn view(&self) -> Element<'_, Message> {
+        let content = widget::responsive(move |size| self.layout(size));
+        widget::toaster(&self.toasts, content)
+    }
+    fn subscription(&self) -> Subscription<Message> {
+        let keys = iced::event::listen_with(views::key_event);
+        if self.prefs.refresh_minutes == 0 {
+            return keys;
+        }
+        Subscription::batch([
+            keys,
+            iced::time::every(Duration::from_secs(
+                u64::from(self.prefs.refresh_minutes) * 60,
+            ))
+            .map(|_| Message::Refresh(true)),
+        ])
+    }
+    fn update(&mut self, message: Message) -> Job {
+        match message {
+            Message::Delivery(delivery) => {
+                let Some(event) = delivery.0.lock().expect("worker reply").take() else {
+                    return Task::none();
+                };
+                return match event {
+                    Response::Launch(launch) => self.launch(launch),
+                    Response::Desktop(action) => match action {
+                        IntegrationAction::OpenFeedLizard => self.launch(Launch::Activate),
+                        IntegrationAction::OpenUnread => self.launch(Launch::Unread),
+                        IntegrationAction::Refresh => self.refresh(false),
+                    },
+                    Response::Storage(event) => self.storage_event(event),
+                    Response::Network(event) => self.network_event(event),
+                    Response::Image(event) => {
+                        self.media.received(event);
+                        Task::none()
+                    }
+                    Response::Icon(event) => {
+                        self.media.icon(event, &mut self.library);
+                        Task::none()
+                    }
+                    Response::Backup(event) => {
+                        let effects = self.dialogs.nostr(event);
+                        self.effects(effects)
+                    }
+                };
+            }
+            Message::Select(scope) => return self.select(scope),
+            Message::Search(text) => return self.search(text),
+            Message::Surface(action) => return cosmic::task::message(Action::Surface(action)),
+            Message::TickSearch(n) if n == self.library.search_serial => self.reload(),
+            Message::TickSearch(_) => (),
+            Message::SubmitSearch => return self.submit_search(),
+            Message::RestoreSelection => {
+                return self
+                    .library
+                    .selected
+                    .as_deref()
+                    .map(reveal::selection)
+                    .unwrap_or_default();
+            }
+            Message::Focus(focused) => self.search_focused = focused,
+            Message::Refresh(automatic) => return self.refresh(automatic),
+            Message::Reload => {
+                self.reload();
+                return top("stories");
+            }
+            Message::More => self.load_more(),
+            Message::Open(id) => self.open(id),
+            Message::SetStar(id, starred) => self.worker.send(Command::SetStarred { id, starred }),
+            Message::SetRead(id, read) => self.worker.send(Command::SetRead { id, read }),
+            Message::Read(msg) => return self.read(msg),
+            Message::Dialog(msg) => {
+                let effects = self
+                    .dialogs
+                    .update(msg, &self.library.feeds, &self.library.folders);
+                return self.effects(effects);
+            }
+            Message::Copy(url) => return self.copy(url),
+            Message::Browse(url) => return Self::browse(url),
+            Message::BrowserResult(Err(error)) => return self.toast(error),
+            Message::BrowserResult(Ok(())) => (),
+            Message::Shortcut(key) => return self.shortcut(key),
+            Message::CloseToast(id) => self.toasts.remove(id),
+            Message::Quit => return iced::exit(),
+        }
+        Task::none()
+    }
+}
+
+impl FeedLizard {
+    fn launch(&mut self, action: Launch) -> Job {
+        if matches!(action, Launch::Quit) {
+            return iced::exit();
+        }
+        let mut jobs = Vec::new();
+        if let Some(id) = self.core.main_window_id() {
+            jobs.push(window::gain_focus(id));
+        }
+        if self.reading.book && !matches!(action, Launch::Activate) {
+            jobs.push(self.read(Read::Book));
+        }
+        match action {
+            Launch::Unread => jobs.push(self.select(Scope::Unread)),
+            Launch::Starred => jobs.push(self.select(Scope::Starred)),
+            Launch::AddFeed => jobs.push(self.update(Message::Dialog(Dialog::Add))),
+            Launch::File(path) => self.worker.send(Command::OpenFile(path)),
+            Launch::Subscribe(url) => self.network.send(Network::AddFeed(url)),
+            Launch::Quit | Launch::Activate => (),
+        }
+        Task::batch(jobs)
+    }
+
+    fn settings(&self) -> Dialog {
+        Dialog::Settings {
+            text_size: self.prefs.zoom,
+            appearance: self.prefs.appearance,
+            refresh_minutes: self.prefs.refresh_minutes,
+        }
+    }
+    fn effects(&mut self, effects: Vec<dialogs::Effect>) -> Job {
+        use dialogs::Effect;
+        let mut jobs = Vec::new();
+        let mut save = false;
+        for effect in effects {
+            match effect {
+                Effect::Storage(cmd) => self.worker.send(cmd),
+                Effect::Network(cmd) => self.network.send(cmd),
+                Effect::Nostr(cmd) => self.nostr.send(cmd),
+                Effect::Task(job) => jobs.push(job.map(|msg| Action::App(Message::Dialog(msg)))),
+                Effect::Toast(message) => jobs.push(self.toast(message)),
+                Effect::TextSize(value) => {
+                    self.prefs.zoom = value;
+                    self.reading.zoom = value;
+                    save = true;
+                    jobs.push(self.restore_progress());
+                }
+                Effect::Appearance(value) => {
+                    self.prefs.appearance = value;
+                    save = true;
+                    jobs.push(cosmic::command::set_theme(self.prefs.theme()));
+                }
+                Effect::RefreshMinutes(value) => {
+                    self.prefs.refresh_minutes = value;
+                    save = true;
+                }
+                Effect::Library => {
+                    self.worker.send(Command::LoadNavigation);
+                    jobs.push(self.select(Scope::Library));
+                }
+                Effect::Refresh => jobs.push(self.refresh(false)),
+            }
+        }
+        if save {
+            jobs.push(self.save_preferences());
+        }
+        Task::batch(jobs)
+    }
+
+    fn restore_progress(&self) -> Job {
+        self.reading
+            .scroll_progress()
+            .map(|y| {
+                scrollable::snap_to(
+                    "article".into(),
+                    scrollable::RelativeOffset {
+                        x: None,
+                        y: Some(y),
+                    },
+                )
+            })
+            .unwrap_or_default()
+    }
+
+    fn save_preferences(&mut self) -> Job {
+        match self.prefs.save() {
+            Ok(()) => Task::none(),
+            Err(e) => self.toast(format!("Couldn’t save preferences. {e}")),
+        }
+    }
+
+    fn read(&mut self, message: Read) -> Job {
+        use reading::Effect;
+        match self.reading.update(message) {
+            Effect::None => (),
+            Effect::Back => {
+                self.show_reader = false;
+                self.search_focused = false;
+                return self.update(Message::RestoreSelection);
+            }
+            Effect::Read => {
+                if let Some(a) = &self.reading.article {
+                    self.worker.send(Command::SetRead {
+                        id: a.stable_id.clone(),
+                        read: !a.is_read,
+                    });
+                }
+            }
+            Effect::Star => {
+                if let Some(a) = &self.reading.article {
+                    self.worker.send(Command::SetStarred {
+                        id: a.stable_id.clone(),
+                        starred: !a.is_starred,
+                    });
+                }
+            }
+            Effect::Copy(url) => return self.copy(url),
+            Effect::Open(url) => return Self::browse(url),
+            Effect::Extract { id, url } => self.network.send(Network::ExtractArticle {
+                article_id: id,
+                url,
+            }),
+            Effect::Fullscreen(on) => {
+                self.core.window.show_headerbar = !on;
+                self.show_reader = true;
+                if let Some(id) = self.core.main_window_id() {
+                    let mode = if on {
+                        window::Mode::Fullscreen
+                    } else {
+                        window::Mode::Windowed
+                    };
+                    // Rebuild the navigation and reveal the selected row after
+                    // the window switches modes, even without a resize event.
+                    let mode = window::set_mode(id, mode);
+                    if on {
+                        return mode;
+                    }
+                    return mode
+                        .chain(window::size(id).map(|_| Action::App(Message::RestoreSelection)));
+                }
+            }
+            Effect::Top => {
+                self.media.load_article(&self.reading);
+                return top("article");
+            }
+            Effect::ScrollBy(y) => {
+                return scrollable::scroll_by(
+                    "article".into(),
+                    scrollable::AbsoluteOffset { x: 0., y },
+                );
+            }
+            Effect::ScrollTo(y) => {
+                return scrollable::snap_to(
+                    "article".into(),
+                    scrollable::RelativeOffset {
+                        x: None,
+                        y: Some(y),
+                    },
+                );
+            }
+            Effect::SaveZoom(value) => {
+                self.prefs.zoom = value;
+                return Task::batch([self.restore_progress(), self.save_preferences()]);
+            }
+        }
+        Task::none()
+    }
+
+    fn browse(url: String) -> Job {
+        Task::perform(desktop::open_link(url), |res| {
+            Action::App(Message::BrowserResult(res))
+        })
+    }
+    fn copy(&mut self, url: String) -> Job {
+        Task::batch([clipboard::write(url), self.toast("Link copied")])
+    }
+    fn toast(&mut self, text: impl Into<String>) -> Job {
+        self.toasts.push(widget::Toast::new(text)).map(Action::App)
+    }
+}

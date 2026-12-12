@@ -1,0 +1,38 @@
+app-id: io.github.feedlizard.FeedLizard
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: feedlizard
+finish-args:
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+modules:
+  - name: feedlizard
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/feedlizard/cargo
+        FEEDLIZARD_SUPPORT_LIGHTNING_ADDRESS: youngerfox798@walletofsatoshi.com
+    build-commands:
+      - cargo build --frozen --release --package feedlizard-app
+      - install -Dm755 target/release/feedlizard /app/bin/feedlizard
+      - FEEDLIZARD_LIBCOSMIC=cargo/vendor/libcosmic scripts/install-cosmic-assets.sh /app/share/icons /app/share/doc/feedlizard
+      - install -m644 LICENSE THIRD_PARTY_NOTICES.md /app/share/doc/feedlizard/
+      - install -Dm644 data/io.github.feedlizard.FeedLizard.desktop /app/share/applications/io.github.feedlizard.FeedLizard.desktop
+      - install -Dm644 data/io.github.feedlizard.FeedLizard.metainfo.xml /app/share/metainfo/io.github.feedlizard.FeedLizard.metainfo.xml
+      - install -Dm644 data/io.github.feedlizard.FeedLizard.png /app/share/icons/hicolor/512x512/apps/io.github.feedlizard.FeedLizard.png
+    sources:
+      - type: dir
+        path: ..
+        skip:
+          - .git
+          - .github
+          - .flatpak-builder
+          - target
+          - dist
+          - flatpak
+      - cargo-sources.json

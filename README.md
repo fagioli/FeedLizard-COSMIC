@@ -1,0 +1,130 @@
+# FeedLizard
+
+FeedLizard is a native Linux reader for RSS, Atom and JSON Feed, built with
+Rust and [libcosmic](https://github.com/pop-os/libcosmic). Follow sites in one
+inbox, search saved articles offline and switch from scrolling to a two-page
+spread when you want to settle into a long read.
+
+Your library lives on your computer. There’s no account to create, no advertising
+and no telemetry.
+
+![FeedLizard showing subscriptions, the article list and the reader side by side](docs/screenshots/feedlizard-library.png)
+
+[Light appearance](docs/screenshots/feedlizard-light.png) · [First launch](docs/screenshots/feedlizard-welcome.png)
+
+## Make it yours
+
+- **Discover Feeds** lets you search a built-in directory by site or topic.
+  Choose several publishers at once. Browsing the directory works offline.
+- **Add a Feed** accepts a feed URL or a website address. If a site offers
+  several feeds, you can choose which one to follow.
+- **Import OPML** brings over subscriptions and folders from another reader.
+  Refresh to fetch the articles. You can export a copy from **Preferences**.
+- **Manage Feed** lets you rename a subscription or move it into a folder.
+  Right-click the feed in the sidebar to get there.
+
+Refresh manually or choose a 15, 30, 60 or 120 minute interval in
+**Preferences**. Automatic refresh runs while the app is open. In **Unread**
+and **Library**, a button lets you bring in new stories when you’re ready.
+
+## Read at your own pace
+
+Keep your feeds, headlines and article side by side on a wide screen. Tile the
+window to use a single pane. Switch between **Scroll** and **Pages**, or open
+**Book View** for full-screen reading. The number of pages shown depends on
+the space available. Change the text size from 80% to 160% and choose the system,
+light or dark appearance in **Preferences**.
+
+For a feed that only includes a summary, choose **Full article** to fetch the
+publisher’s page. You can switch back to **Feed text**. Offline, you can
+search and read the text saved from feeds. Full articles and uncached images
+may need a connection.
+
+### Keyboard shortcuts
+
+Use these outside text fields. With an article open, J and K open the
+neighboring article directly.
+
+| Keys | Action |
+| --- | --- |
+| J / K | Move to the next or previous article |
+| Enter | Open the selection |
+| S / M | Toggle the selected article’s star or read status |
+| F | Switch between feed text and the full article |
+| O / Ctrl+Shift+C | Open the original in your browser or copy its link |
+| F11 | Toggle Book View |
+| ← / → | Turn pages in Pages or Book View |
+| Ctrl+Plus / Ctrl+Minus / Ctrl+0 | Enlarge, reduce or reset article text |
+| Ctrl+F or / | Search all articles |
+| R or Ctrl+R | Refresh feeds |
+| Ctrl+1 / Ctrl+2 / Ctrl+3 | Open Unread, Library or Starred |
+| Ctrl+N / Ctrl+D | Add a feed or open Discover Feeds |
+| Ctrl+O | Import OPML |
+| Ctrl+, | Open Preferences |
+| Esc | Close a dialog, exit Book View, clear search or go back |
+
+## Keep a copy of your subscriptions
+
+An OPML export is a portable, readable file. Keep it private if any of your
+feed URLs contain access tokens.
+
+For an encrypted copy, open **Preferences → Nostr Backup**. Generate a dedicated
+key or use an existing Nostr private key. **Save the private key somewhere safe
+before you continue.** FeedLizard can’t recover it. Select **Back Up Now** to
+send an encrypted snapshot to independent relays. To restore, choose a snapshot,
+review the proposed changes and confirm the merge.
+
+Both methods cover subscriptions, folders and custom names. Reading history,
+stars and saved articles stay on your device. Each Nostr backup is manual.
+Relays can see metadata such as the public key and timing, and may discard
+backups. See the [snapshot protocol](docs/NOSTR_BACKUP_PROTOCOL.md) for details.
+
+## Build from source
+
+Use Rust 1.93 or newer on a Linux desktop running Wayland or X11.
+On Fedora, install the build dependencies with
+
+```sh
+sudo dnf install git rust cargo gcc pkgconf-pkg-config libxkbcommon-devel wayland-devel
+```
+
+From the repository root, build and launch FeedLizard with
+
+```sh
+cargo run --locked --release -p feedlizard-app
+```
+
+File pickers use the desktop portal. Optional Nostr backup needs a working
+Secret Service or Secret portal. For fallback icons on other desktops and
+development commands, see [Contributing](CONTRIBUTING.md). Package builders
+can follow the [distribution guide](docs/DISTRIBUTION.md).
+
+## Your data and desktop
+
+The SQLite library contains subscriptions, article text, read status and
+stars. FeedLizard can fetch site icons, thumbnails and article pages for
+missing previews while you browse, even with manual feed refresh. Publishers
+and image hosts can see those requests.
+
+Native builds use the following locations unless you override the corresponding
+XDG directories.
+
+| Data | Default location |
+| --- | --- |
+| Library | `~/.local/share/feedlizard/library.sqlite3` |
+| Preferences | `~/.config/feedlizard/` |
+| Image cache | `~/.cache/feedlizard/images/` |
+
+Use `feedlizard --unread`, `feedlizard --starred` or `feedlizard --add-feed`
+to open a particular view. The app also accepts local feed and OPML files.
+A [session D-Bus interface](docs/DESKTOP_INTEGRATION.md) lets desktop tools
+display unread counts and open the reader.
+
+## Project
+
+See [Contributing](CONTRIBUTING.md) to report bugs or propose changes. Please
+[report security issues privately](SECURITY.md).
+
+FeedLizard’s source is licensed under [MPL 2.0](LICENSE). See
+[branding](TRADEMARKS.md) and [third-party notices](THIRD_PARTY_NOTICES.md)
+for the artwork and dependencies.
