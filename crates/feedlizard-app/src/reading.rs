@@ -65,6 +65,8 @@ pub struct Reading {
     pub article: Option<FullArticle>,
     pub book: bool,
     pub zoom: u16,
+    // The available width also depends on whether the sidebar is visible.
+    pub compact: Cell<bool>,
     feed: Option<Story>,
     full: Option<Story>,
     showing_full: bool,
@@ -83,6 +85,7 @@ impl Default for Reading {
             article: None,
             book: false,
             zoom: 100,
+            compact: Cell::new(false),
             feed: None,
             full: None,
             showing_full: false,
@@ -119,7 +122,7 @@ impl Story {
             .iter()
             .position(|block| !matches!(block, Block::Image { .. }));
         if let Some(index) = first_text
-            && matches!(&doc.blocks[index], Block::Heading { text, .. }
+            && matches!(doc.blocks[index].as_text(), Some((PageStyle::Heading(_), text, _))
                 if text.split_whitespace().eq(article.title.split_whitespace()))
         {
             doc.blocks.remove(index);
@@ -143,14 +146,8 @@ impl Story {
         let words = doc
             .blocks
             .iter()
-            .map(|block| match block {
-                Block::Image { .. } => 0,
-                Block::Paragraph { text, .. }
-                | Block::Heading { text, .. }
-                | Block::Code(text)
-                | Block::Quote(text)
-                | Block::ListItem(text) => text.split_whitespace().count(),
-            })
+            .filter_map(Block::as_text)
+            .map(|(_, text, _)| text.split_whitespace().count())
             .sum::<usize>();
         if doc.blocks.is_empty() {
             doc.blocks.push(Block::Paragraph {
@@ -614,20 +611,13 @@ impl Reading {
             .max_width(720)
             .push(header);
         for block in story.doc.blocks.iter().skip(1) {
-            let (style, value, links): (_, _, &[Link]) = match block {
-                Block::Image { url, alt } => {
-                    if let Some(figure) = picture(images, url, alt, Length::Shrink) {
-                        body = body.push(figure);
-                    }
-                    continue;
-                }
-                Block::Heading { level, text } => (PageStyle::Heading(*level), text, &[]),
-                Block::Paragraph { text, links } => (PageStyle::Body, text, links),
-                Block::Quote(text) => (PageStyle::Quote, text, &[]),
-                Block::Code(text) => (PageStyle::Code, text, &[]),
-                Block::ListItem(text) => (PageStyle::ListItem, text, &[]),
-            };
-            body = body.push(typeface.paragraph(style, value.as_str(), links));
+            if let Some((style, text, links)) = block.as_text() {
+                body = body.push(typeface.paragraph(style, text, links));
+            } else if let Block::Image { url, alt } = block
+                && let Some(figure) = picture(images, url, alt, Length::Shrink)
+            {
+                body = body.push(figure);
+            }
         }
         if article.url.as_ref().is_some_and(|u| web_url(u)) {
             body = body.push(

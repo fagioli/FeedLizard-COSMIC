@@ -23,16 +23,31 @@ jobs:
     container: fedora:44
     steps:
       - name: Install system dependencies
-        run: dnf install -y git rust cargo rustfmt clippy gcc pkgconf-pkg-config libxkbcommon-devel wayland-devel
+        run: dnf install -y git rust cargo rustfmt clippy gcc pkgconf-pkg-config libxkbcommon-devel wayland-devel dbus-daemon desktop-file-utils
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
       - name: Format
         run: cargo fmt --check
       - name: Test workspace
         run: cargo test --locked --workspace
+      - name: Test panel updates and reader restarts on a private bus
+        run: |
+          cargo test --locked -p feedlizard-applet -- --ignored --exact bus::tests::reader_lifecycle
+          cargo test --locked -p feedlizard-integration -- --ignored --exact tests::service_recovers
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Release build
         run: cargo build --locked --release --workspace
+      - name: Check standalone applet and panel registration
+        run: |
+          export PREFIX="$(mktemp -d)/FeedLizard Test"
+          scripts/install-applet.sh
+          entry="$PREFIX/share/applications/io.github.feedlizard.FeedLizardApplet.desktop"
+          desktop-file-validate "$entry"
+          grep -Fx 'X-CosmicApplet=true' "$entry"
+          test -x "$PREFIX/bin/feedlizard-applet"
+          scripts/install-applet.sh --uninstall
+          test ! -e "$entry"
+          test ! -e "$PREFIX/bin/feedlizard-applet"
 
   dependency-policy:
     name: Dependency policy

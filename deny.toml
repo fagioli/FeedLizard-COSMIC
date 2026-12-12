@@ -34,6 +34,7 @@ unknown-git = "deny"
 allow-git = [
   "https://github.com/iced-rs/cryoglyph",
   "https://github.com/jackpot51/rust-atomicwrites",
+  "https://github.com/pop-os/cosmic-panel",
   "https://github.com/pop-os/cosmic-protocols",
   "https://github.com/pop-os/dbus-settings-bindings",
   "https://github.com/pop-os/freedesktop-icons",
@@ -48,6 +49,21 @@ allow-git = [
 [[licenses.exceptions]]
 crate = "apply@0.3.0"
 allow = ["Unlicense"]
+
+# Only the separately built COSMIC panel applet uses these configuration crates.
+[[licenses.exceptions]]
+crate = "cosmic-panel-config@1.12.0"
+allow = ["GPL-3.0-only"]
+
+[[licenses.clarify]]
+crate = "cosmic-panel-config@1.12.0"
+expression = "GPL-3.0-only"
+license-files = [{ path = "../LICENSE.md", hash = 0x03092a70 }]
+
+[[licenses.clarify]]
+crate = "xdg-shell-wrapper-config@1.12.0"
+expression = "MPL-2.0"
+license-files = [{ path = "src/lib.rs", hash = 0x3d8a194e }]
 
 # These subcrates inherit their licenses from the repository immediately
 # above each crate. Recheck the upstream text if its hash ever changes.

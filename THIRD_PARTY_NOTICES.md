@@ -18,6 +18,11 @@ source revisions. Each dependency retains its own copyright and license.
   Digitized data copyright © 2010–2011, Google Corporation. Noto Sans Mono
   is copyright 2015 Google LLC. All Rights Reserved.
 - The [FeedLizard application icon](TRADEMARKS.md) has its own branding terms.
+- The optional panel applet uses [cosmic-panel-config](https://github.com/pop-os/cosmic-panel/tree/682cd41ba7f586659356de61cd608641a9892e98/cosmic-panel-config)
+  from the [GPL-3.0-only COSMIC Panel workspace](https://github.com/pop-os/cosmic-panel/blob/682cd41ba7f586659356de61cd608641a9892e98/Cargo.toml)
+  and [xdg-shell-wrapper-config](https://github.com/pop-os/cosmic-panel/blob/682cd41ba7f586659356de61cd608641a9892e98/xdg-shell-wrapper-config/src/lib.rs)
+  under MPL 2.0. Both the combined `feedlizard` Debian package and the
+  applet-only `feedlizard-applet` package include the upstream panel license.
 
 ## Software components
 

@@ -1,0 +1,106 @@
+# FeedLizard for the COSMIC panel
+
+See your unread count in the panel. Open the popup to jump to Unread, open a
+folder, or refresh your feeds. If the reader is closed, use the popup to
+launch it. Counts come from the running reader over the
+[session bus](DESKTOP_INTEGRATION.md). The applet needs no access to the
+library database.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/feedlizard-panel-dark.png">
+  <img src="screenshots/feedlizard-panel-light.png" width="376" alt="FeedLizard on a COSMIC panel with 27 unread articles, five folders and a refresh control">
+</picture>
+
+The badge shows up to 99 unread articles, then `99+`. The popup shows
+the total and up to five folders with the most unread articles. Articles
+outside those folders still count toward the total. Refresh requests go to
+the reader, which handles network access and reports any feed errors.
+
+**The published Beta 2 packages don’t include the applet.** With a separately
+installed applet, that reader supports counts, opening Unread and refreshing
+feeds. Opening a folder directly requires a reader built from this checkout.
+
+## Native Debian package
+
+`scripts/build-deb.sh` builds one `feedlizard` package with the reader and
+host applet. [Install it with APT](DISTRIBUTION.md#native-debian-format-package).
+APT replaces the separate `feedlizard-applet` package from the two-package
+preview during the upgrade. If you installed a local copy instead,
+[uninstall it](#remove-it) first so it won’t shadow the bundled applet.
+
+Installation leaves your panel layout unchanged. Skip the separate installers
+below and [add the applet in COSMIC Settings](#add-it-to-the-panel).
+
+## Flatpak reader
+
+The applet runs on the host. Choose **one** of the two methods below to
+install only the applet alongside your Flatpak. Run the commands from the
+repository root using the reader’s
+[Rust and system build dependencies](DISTRIBUTION.md#native-debian-format-package).
+
+### Install for your account
+
+```sh
+scripts/install-applet.sh
+```
+
+This installs the applet in `~/.local/bin` and its desktop entry and icon in
+`~/.local/share`. The panel gets the absolute executable path, so you can
+leave your shell's search path alone.
+
+For a custom prefix, run `PREFIX=/absolute/path scripts/install-applet.sh`.
+COSMIC needs to see that prefix's `share` directory in its XDG data paths.
+Package maintainers can use `DESTDIR` to stage the files and
+`FEEDLIZARD_APPLET_BINARY` to supply an already built executable.
+
+### Build an applet-only Debian package
+
+On a Debian-based host, build for the local architecture. Use a directory
+that contains just one version of the applet package.
+
+```sh
+scripts/build-applet-deb.sh dist
+sudo apt install ./dist/feedlizard-applet_*_"$(dpkg --print-architecture)".deb
+```
+
+## Add it to the panel
+
+1. Open **COSMIC Settings → Desktop → Panel → Configure panel applets**.
+2. Choose **Add applet**, search for **FeedLizard**, and place it in the
+   desired section. Reopen Settings if it was open during installation.
+3. Start FeedLizard and check the count against the reader's Unread view.
+
+With the popup focused, use **Tab** and **Shift+Tab** to move through
+the controls, **Enter** to activate one and **Escape** to close the popup.
+The badge disappears when you catch up. Open the menu to distinguish
+an empty inbox from a closed reader.
+
+The [COSMIC applet entry](https://github.com/pop-os/cosmic-applet-template/blob/main/resources/app.desktop)
+keeps the applet out of the application launcher. The
+[panel supplies its orientation](https://github.com/pop-os/cosmic-panel/blob/master/cosmic-panel-bin/src/space/applets.rs)
+when it starts the applet, so the same installation works on horizontal
+and vertical panels.
+
+## Remove it
+
+Remove FeedLizard from the panel in COSMIC Settings. **For the combined
+`feedlizard` package, stop here.** The reader and applet share that package.
+
+For a separate installation, use the command that matches your method.
+
+- **Local install** — Run `scripts/install-applet.sh --uninstall` from the
+  checkout with the same `PREFIX` if you customized it.
+- **Applet-only package** — Run `sudo apt remove feedlizard-applet`.
+
+Both commands leave the reader and your library in place.
+
+## Developer checks
+
+The two integration tests below start private D-Bus sessions with
+`dbus-run-session`. They exercise reader replacement, stale clicks,
+temporary service name conflicts and recovery after a failed library read.
+
+```sh
+cargo test --locked -p feedlizard-applet -- --ignored --exact bus::tests::reader_lifecycle
+cargo test --locked -p feedlizard-integration -- --ignored --exact tests::service_recovers
+```

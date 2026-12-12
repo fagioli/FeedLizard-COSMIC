@@ -196,9 +196,7 @@ impl cosmic::Application for FeedLizard {
             .map(|err| err.to_string());
         let (worker, storage) = Worker::start(path.clone());
         let (network, net) = NetworkWorker::start(path.clone());
-        let (nostr, backup) = NostrWorker::start(path.clone());
-        let (tx, actions) = mpsc::unbounded_channel();
-        let integration = feedlizard_integration::start_service(path, tx).ok();
+        let (nostr, backup) = NostrWorker::start(path);
         let (media, images, icons) = Media::start();
         let mut reading = Reading::default();
         reading.zoom = prefs.zoom;
@@ -208,7 +206,7 @@ impl cosmic::Application for FeedLizard {
             worker,
             network,
             nostr,
-            integration,
+            integration: None,
             media,
             reading,
             library: Library::default(),
@@ -240,7 +238,6 @@ impl cosmic::Application for FeedLizard {
                 listen(backup, Response::Backup),
                 listen(images, Response::Image),
                 listen(icons, Response::Icon),
-                listen(actions, Response::Desktop),
             ]),
         )
     }
@@ -301,8 +298,31 @@ impl cosmic::Application for FeedLizard {
                     Response::Desktop(action) => match action {
                         IntegrationAction::OpenFeedLizard => self.launch(Launch::Activate),
                         IntegrationAction::OpenUnread => self.launch(Launch::Unread),
+                        IntegrationAction::OpenFolder(id) => {
+                            let raise = self.launch(Launch::Activate);
+                            let open = if self.library.folders.iter().any(|folder| folder.id == id)
+                            {
+                                self.open_scope(Scope::Folder(id))
+                            } else {
+                                self.toast("This folder is no longer available.")
+                            };
+                            Task::batch([raise, open])
+                        }
                         IntegrationAction::Refresh => self.refresh(false),
                     },
+                    // Publish the bus name only once storage has opened and
+                    // the initial folder list is ready to handle panel actions.
+                    Response::Storage(event @ worker::Event::Navigation { .. })
+                        if !self.library.ready =>
+                    {
+                        let (tx, actions) = mpsc::unbounded_channel();
+                        self.integration =
+                            feedlizard_integration::start_service(desktop::database(), tx).ok();
+                        Task::batch([
+                            self.storage_event(event),
+                            listen(actions, Response::Desktop),
+                        ])
+                    }
                     Response::Storage(event) => self.storage_event(event),
                     Response::Network(event) => self.network_event(event),
                     Response::Image(event) => {
@@ -363,20 +383,30 @@ impl cosmic::Application for FeedLizard {
 }
 
 impl FeedLizard {
+    fn open_scope(&mut self, scope: Scope) -> Job {
+        if self.core.is_condensed() {
+            self.core.nav_bar_set_toggled(false);
+        }
+        Task::batch([
+            self.select(scope),
+            widget::text_input::focus(widget::Id::new("unfocus-reader")),
+        ])
+    }
+
     fn launch(&mut self, action: Launch) -> Job {
         if matches!(action, Launch::Quit) {
             return iced::exit();
         }
         let mut jobs = Vec::new();
         if let Some(id) = self.core.main_window_id() {
-            jobs.push(window::gain_focus(id));
+            jobs.push(window::minimize(id, false).chain(window::gain_focus(id)));
         }
         if self.reading.book && !matches!(action, Launch::Activate) {
             jobs.push(self.read(Read::Book));
         }
         match action {
-            Launch::Unread => jobs.push(self.select(Scope::Unread)),
-            Launch::Starred => jobs.push(self.select(Scope::Starred)),
+            Launch::Unread => jobs.push(self.open_scope(Scope::Unread)),
+            Launch::Starred => jobs.push(self.open_scope(Scope::Starred)),
             Launch::AddFeed => jobs.push(self.update(Message::Dialog(Dialog::Add))),
             Launch::File(path) => self.worker.send(Command::OpenFile(path)),
             Launch::Subscribe(url) => self.network.send(Network::AddFeed(url)),

@@ -42,6 +42,11 @@ ID grants the session bus name used for single-instance actions. File forwarding
 uses the document portal. The app requires a working desktop portal backend for
 file dialogs.
 
+The Flatpak contains the reader only. On COSMIC, you can install the
+[optional panel applet on the host](APPLET.md#flatpak-reader) with
+`scripts/install-applet.sh` or build a separate `feedlizard-applet` package
+with `scripts/build-applet-deb.sh`.
+
 ### Rebuilding the Flatpak
 
 Run these commands from the checkout root with Flatpak Builder and a user
@@ -67,27 +72,38 @@ rm "$generator"
 
 ## Native Debian-format package
 
-The native packages target Debian 13 (Trixie) and Ubuntu 26.04 on amd64 and
-arm64. Both use the same package per architecture. Install the file
-for the architecture reported by `dpkg --print-architecture` using APT so it
-can resolve dependencies. On an Intel or AMD PC, run this from a directory
-with a single amd64 build.
+Debian 13 (Trixie) and Ubuntu 26.04 use the same `feedlizard` package per
+architecture (amd64 or arm64). **Published Beta 2** (Debian revision `-2`)
+contains the reader only. **This checkout** (revision `-3`) bundles the
+reader and the optional COSMIC panel applet in one file.
+
+To build that file, install Rust 1.93 or later, `build-essential`, `git`,
+`pkg-config`, `python3`, `libxkbcommon-dev` and `libwayland-dev`. Run
+`scripts/build-deb.sh` at the checkout root. The package appears in `dist/`.
+
+If you installed the applet locally, [remove the per-user copy](APPLET.md#remove-it)
+first. Install or upgrade with APT from a directory containing one build
+for your architecture.
 
 ```sh
-sudo apt install ./feedlizard_*_amd64.deb
+sudo apt install ./feedlizard_*_"$(dpkg --print-architecture)".deb
 ```
+
+When upgrading the two-package preview, APT removes the old
+`feedlizard-applet` package because `feedlizard` now owns those files.
+The bundled applet needs no separate install and leaves the panel layout
+unchanged. [Add it in COSMIC Settings](APPLET.md#add-it-to-the-panel) if
+you want it.
 
 The native app uses the user's normal XDG data directory. To bring over
 subscriptions from the Flatpak, export OPML there and import it in the native
 app. OPML carries subscriptions and folders. Read and starred state belongs
 to the original library.
 
-To build from source, install Rust 1.93 or later, `build-essential`, `git`,
-`pkg-config`, `python3`, `libxkbcommon-dev` and `libwayland-dev`. Run
-`scripts/build-deb.sh` at the checkout root. The launcher forwards all
-arguments and appends a private Cosmic icon directory to `XDG_DATA_DIRS`.
+The reader launcher forwards all arguments and appends a private Cosmic
+icon directory to `XDG_DATA_DIRS`.
 
-Release CI builds the executable inside Debian 13 to keep its glibc and libm
+Release CI builds the executables inside Debian 13 to keep their glibc and libm
 requirements compatible with the baseline. The package declares libraries
 opened dynamically by the display backends, including `libxkbcommon-x11-0`,
 alongside dependencies inferred by `dpkg-shlibdeps`. Clean Debian 13 and Ubuntu

@@ -6,13 +6,17 @@ rust-version = "1.92"
 license = "MPL-2.0"
 publish = false
 
+[features]
+default = ["service"]
+service = ["dep:feedlizard-storage", "dep:serde_json", "dep:thiserror", "dep:tokio", "dep:zbus"]
+
 [dependencies]
-feedlizard-storage = { path = "../feedlizard-storage" }
+feedlizard-storage = { path = "../feedlizard-storage", optional = true }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-thiserror = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
-zbus = { version = "5", default-features = false, features = ["tokio"] }
+serde_json = { version = "1", optional = true }
+thiserror = { version = "2", optional = true }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"], optional = true }
+zbus = { version = "5", default-features = false, features = ["tokio"], optional = true }
 
 [dev-dependencies]
 feedlizard-core = { path = "../feedlizard-core" }

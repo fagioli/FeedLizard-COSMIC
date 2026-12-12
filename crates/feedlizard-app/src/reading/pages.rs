@@ -3,10 +3,11 @@
 //! A resize or a font change reflows from a stable text offset.
 use super::*;
 use cosmic::iced::{
+    Rectangle,
     advanced::text::{self as shaping, Ellipsize, EllipsizeHeightLimit, Paragraph as _},
     alignment,
-    mouse::ScrollDelta,
-    widget::mouse_area,
+    mouse::{self, ScrollDelta},
+    widget::{Stack, canvas},
 };
 use feedlizard_reader::{Page, PageChunk, paginate};
 use std::time::{Duration, Instant};
@@ -14,6 +15,8 @@ use std::time::{Duration, Instant};
 const GAP: u16 = 15;
 const GUTTER: u16 = 12;
 const SHEET_PAD: u16 = 20;
+const WHEEL_INTERVAL: Duration = Duration::from_millis(240);
+const WHEEL_THRESHOLD: f32 = 60.;
 
 #[derive(PartialEq, Clone, Copy)]
 struct Sheet {
@@ -56,8 +59,49 @@ pub(super) struct Layout {
     index: usize,
     anchor: usize,
     target: Option<f32>,
-    wheel_delta: f32,
-    last_turn: Option<Instant>,
+    wheel: Wheel,
+}
+
+#[derive(Default)]
+struct Wheel {
+    pending: Option<(Instant, f32)>,
+    last_turn: Option<(Instant, bool)>,
+}
+
+// The pinned iced MouseArea publishes each wheel event twice. Listen below
+// the sheets so each delta counts once and overflowing text scrolls first.
+struct PageWheel;
+
+impl canvas::Program<Msg, cosmic::Theme, cosmic::Renderer> for PageWheel {
+    type State = ();
+
+    fn update(
+        &self,
+        _: &mut (),
+        event: &canvas::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<canvas::Action<Msg>> {
+        let canvas::Event::Mouse(mouse::Event::WheelScrolled { delta }) = event else {
+            return None;
+        };
+        // A selectable paragraph or link can put the cursor over the layer above.
+        cursor
+            .land()
+            .is_over(bounds)
+            .then(|| canvas::Action::publish(Msg::Wheel(*delta)).and_capture())
+    }
+
+    fn draw(
+        &self,
+        _: &(),
+        _: &cosmic::Renderer,
+        _: &cosmic::Theme,
+        _: Rectangle,
+        _: mouse::Cursor,
+    ) -> Vec<canvas::Geometry<cosmic::Renderer>> {
+        Vec::new()
+    }
 }
 
 // Ignore whitespace removed by the page splitter at line boundaries.
@@ -98,25 +142,18 @@ fn page_at(starts: &[usize], anchor: usize) -> usize {
 fn crossing_block(doc: &Document, right: &Page) -> Option<PageChunk> {
     let mut remaining = page_length(right);
     for block in doc.blocks.iter().rev() {
-        let (style, text, links): (_, _, &[Link]) = match block {
-            Block::Image { .. } => {
-                remaining = remaining.checked_sub(1)?;
-                if remaining == 0 {
-                    break;
-                }
-                continue;
+        let Some((style, text, links)) = block.as_text() else {
+            remaining = remaining.checked_sub(1)?;
+            if remaining == 0 {
+                break;
             }
-            Block::Heading { level, text } => (PageStyle::Heading(*level), text, &[]),
-            Block::Paragraph { text, links } => (PageStyle::Body, text, links),
-            Block::Code(text) => (PageStyle::Code, text, &[]),
-            Block::Quote(text) => (PageStyle::Quote, text, &[]),
-            Block::ListItem(text) => (PageStyle::ListItem, text, &[]),
+            continue;
         };
         let length = text_length(text);
         if remaining < length {
             return Some(PageChunk::Text {
                 style,
-                text: text.clone(),
+                text: text.to_owned(),
                 links: links.to_vec(),
             });
         }
@@ -226,6 +263,7 @@ impl Layout {
 
     fn reflow(&mut self, sheet: Sheet, story: &Story) {
         if self.sheet != Some(sheet) {
+            self.wheel = Wheel::default();
             self.pages = paginate(
                 &story.doc,
                 sheet.height,
@@ -257,6 +295,7 @@ impl Layout {
     }
 
     pub(super) fn seek(&mut self, progress: f32) {
+        self.wheel = Wheel::default();
         self.target = Some(progress);
     }
 
@@ -268,43 +307,56 @@ impl Layout {
         (self.anchor as f32 / end as f32).min(1.)
     }
 
-    pub(super) fn turn(&mut self, forward: bool) {
+    pub(super) fn turn(&mut self, forward: bool) -> bool {
+        self.wheel = Wheel::default();
         let next = if forward {
             self.index + self.step()
         } else {
             self.index.saturating_sub(self.step())
         };
         if next == self.index || next >= self.pages.len() {
-            return;
+            return false;
         }
         self.index = next;
         self.target = None;
         self.anchor = self.starts[next];
+        true
     }
 
     pub(super) fn wheel(&mut self, delta: ScrollDelta) {
-        // One trackpad flick can emit dozens of small events.
-        if self
-            .last_turn
-            .is_some_and(|t| t.elapsed() < Duration::from_millis(240))
-        {
-            return;
-        }
+        self.wheel_at(delta, Instant::now());
+    }
+
+    fn wheel_at(&mut self, delta: ScrollDelta, now: Instant) {
         let (x, y) = match delta {
             ScrollDelta::Pixels { x, y } => (x, y),
             ScrollDelta::Lines { x, y } => (x * 72., y * 72.),
         };
         let motion = if x.abs() > y.abs() { x } else { y };
-        if self.wheel_delta.signum() != motion.signum() {
-            self.wheel_delta = 0.;
-        }
-        self.wheel_delta += motion;
-        if self.wheel_delta.abs() < 60. {
+        if !motion.is_finite() || motion == 0. {
             return;
         }
-        self.last_turn = Some(Instant::now());
-        self.wheel_delta = 0.;
-        self.turn(motion < 0.);
+        let forward = motion < 0.;
+        // Suppress inertia from a successful turn, never a reversal or a
+        // turn away from a boundary. Don't carry partial gestures across idle time.
+        if self.wheel.last_turn.is_some_and(|(at, direction)| {
+            direction == forward && now.duration_since(at) < WHEEL_INTERVAL
+        }) {
+            self.wheel.pending = None;
+            return;
+        }
+        let mut total = motion;
+        if let Some((at, previous)) = self.wheel.pending
+            && now.duration_since(at) < WHEEL_INTERVAL
+            && previous.signum() == motion.signum()
+        {
+            total += previous;
+        }
+        if total.abs() < WHEEL_THRESHOLD {
+            self.wheel.pending = Some((now, total));
+        } else if self.turn(forward) {
+            self.wheel.last_turn = Some((now, forward));
+        }
     }
 }
 
@@ -372,7 +424,9 @@ impl Reading {
             .padding([0, outer])
             .center_x(Length::Fill)
             .height(Length::Fill);
-        let content = mouse_area(sheets).on_scroll(Msg::Wheel);
+        let content = Stack::new()
+            .push(sheets)
+            .push_under(canvas(PageWheel).width(Length::Fill).height(Length::Fill));
         let label = if end > start + 1 {
             format!("Pages {}–{} of {count}", start + 1, end)
         } else {
@@ -500,13 +554,12 @@ mod tests {
         );
     }
 
-    #[test]
-    fn double_page_turns_stop_at_the_last_odd_page() {
-        let mut layout = Layout {
+    fn five_pages(spread: bool) -> Layout {
+        Layout {
             sheet: Some(Sheet {
                 width: 600,
                 height: 720,
-                spread: true,
+                spread,
                 typeface: Typeface {
                     zoom: 100,
                     narrow: false,
@@ -518,7 +571,81 @@ mod tests {
             pages: vec![page("a"); 5],
             starts: (0..5).collect(),
             ..Layout::default()
+        }
+    }
+
+    #[test]
+    fn wheel_only_captures_motion_inside_the_paper() {
+        use canvas::Program;
+        use cosmic::iced::{Point, event::Status};
+        let bounds = Rectangle::new(Point::new(300., 100.), Size::new(500., 600.));
+        let delta = ScrollDelta::Pixels { x: 0., y: -30. };
+        let event = canvas::Event::Mouse(mouse::Event::WheelScrolled { delta });
+        let send = |cursor| PageWheel.update(&mut (), &event, bounds, cursor);
+        assert!(send(mouse::Cursor::Unavailable).is_none());
+        assert!(send(mouse::Cursor::Available(Point::new(200., 200.))).is_none());
+        let over_text = mouse::Cursor::Levitating(Point::new(400., 200.));
+        let (msg, _, status) = send(over_text).unwrap().into_inner();
+        assert_eq!(status, Status::Captured);
+        let Some(Msg::Wheel(motion)) = msg else {
+            panic!("wheel missing")
         };
+        let mut layout = five_pages(false);
+        let now = Instant::now();
+        layout.wheel_at(motion, now);
+        assert_eq!(layout.index, 0);
+        layout.wheel_at(motion, now);
+        assert_eq!(layout.index, 1);
+    }
+
+    #[test]
+    fn reversing_at_either_boundary_never_locks_the_reader() {
+        let now = Instant::now();
+        let forward = ScrollDelta::Lines { x: 0., y: -1. };
+        let back = ScrollDelta::Lines { x: 0., y: 1. };
+        for spread in [false, true] {
+            let mut layout = five_pages(spread);
+            layout.wheel_at(back, now);
+            layout.wheel_at(forward, now);
+            assert_eq!(layout.index, layout.step());
+            layout.wheel_at(forward, now + Duration::from_millis(15));
+            assert_eq!(layout.index, layout.step(), "ignore same-direction inertia");
+            layout.wheel_at(back, now + Duration::from_millis(30));
+            assert_eq!(layout.index, 0, "allow an immediate correction");
+
+            while layout.turn(true) {}
+            layout.wheel_at(forward, now + WHEEL_INTERVAL);
+            layout.wheel_at(back, now + WHEEL_INTERVAL);
+            assert_eq!(layout.index, 4 - layout.step());
+            assert_eq!(layout.anchor, layout.index);
+        }
+    }
+
+    #[test]
+    fn partial_wheel_motion_expires_and_resets_on_reversal_or_manual_turn() {
+        let mut layout = five_pages(false);
+        let now = Instant::now();
+        let swipe = |x| ScrollDelta::Pixels { x, y: 1. };
+        layout.wheel_at(swipe(-35.), now);
+        let later = now + Duration::from_secs(1);
+        layout.wheel_at(swipe(-35.), later);
+        assert_eq!(layout.index, 0);
+        layout.wheel_at(swipe(10.), later);
+        layout.wheel_at(swipe(-35.), later);
+        assert_eq!(layout.index, 0);
+        layout.wheel_at(swipe(-25.), later);
+        assert_eq!(layout.index, 1);
+        layout.wheel_at(swipe(40.), later);
+        layout.turn(true);
+        layout.wheel_at(swipe(40.), later);
+        assert_eq!(layout.index, 2);
+        layout.wheel_at(swipe(20.), later);
+        assert_eq!(layout.index, 1);
+    }
+
+    #[test]
+    fn double_page_turns_stop_at_the_last_odd_page() {
+        let mut layout = five_pages(true);
         layout.turn(false);
         assert_eq!(layout.index, 0);
         layout.turn(true);

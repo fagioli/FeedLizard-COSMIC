@@ -1,4 +1,4 @@
-use feedlizard_core::parser;
+use feedlizard_core::{domain::RETENTION_SECONDS, parser};
 use feedlizard_network::{
     CacheValidators, CancellationToken, DiscoveryResult, FetchOutcome, HttpClient, NetworkError,
     NetworkErrorKind,
@@ -236,7 +236,7 @@ impl RefreshCoordinator {
                     Some(&metadata),
                 )?;
                 let feed_id = feedlizard_core::identity::feed_id(&url);
-                let cutoff = metadata.attempted_at.saturating_sub(30 * 24 * 60 * 60);
+                let cutoff = metadata.attempted_at.saturating_sub(RETENTION_SECONDS);
                 let expired = library.cleanup_feed_retention(&feed_id, cutoff)?;
                 ingest.inserted = ingest.inserted.saturating_sub(expired);
                 Ok(AddFeedResult::Added { feed_id, ingest })
@@ -347,6 +347,19 @@ struct Measurements {
     parse_ingest_duration: Duration,
 }
 
+fn persistence_error(
+    feed_id: &str,
+    status: u16,
+    error: StorageError,
+    measurements: Measurements,
+) -> RefreshResult {
+    let (state, failure) = match error {
+        StorageError::NotFound("feed") => (RefreshState::Cancelled, None),
+        _ => (RefreshState::Failed, Some(RefreshFailure::Storage)),
+    };
+    result(feed_id, state, Some(status), failure, measurements)
+}
+
 fn persist_result(
     library: &mut Library,
     feed: FeedRecord,
@@ -370,11 +383,10 @@ fn persist_result(
                         parse_ingest_duration: Duration::ZERO,
                     },
                 ),
-                Err(_) => result(
+                Err(error) => persistence_error(
                     &feed.stable_id,
-                    RefreshState::Failed,
-                    Some(response.status),
-                    Some(RefreshFailure::Storage),
+                    response.status,
+                    error,
                     Measurements {
                         inserted: 0,
                         updated: 0,
@@ -405,12 +417,11 @@ fn persist_result(
                 );
             }
             let metadata = success_metadata(&response, attempted_at);
-            match library.ingest_fetched_document(
+            match library.refresh_fetched_document(
                 &feed.normalized_url,
                 &response.final_url,
                 &response.body,
-                attempted_at,
-                Some(&metadata),
+                &metadata,
             ) {
                 Ok(stats) => result(
                     &feed.stable_id,
@@ -425,11 +436,10 @@ fn persist_result(
                         parse_ingest_duration: work.elapsed(),
                     },
                 ),
-                Err(_) => result(
+                Err(error) => persistence_error(
                     &feed.stable_id,
-                    RefreshState::Failed,
-                    Some(response.status),
-                    Some(RefreshFailure::Storage),
+                    response.status,
+                    error,
                     Measurements {
                         inserted: 0,
                         updated: 0,

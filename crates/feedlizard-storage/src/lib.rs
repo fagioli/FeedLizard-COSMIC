@@ -8,6 +8,7 @@ pub use schema::SCHEMA_VERSION;
 
 use error::sqlite;
 use feedlizard_core::{
+    domain::RETENTION_SECONDS,
     identity::{feed_id, normalize_url},
     ingestion,
     opml::{self, OpmlFeed, OpmlLibrary},
@@ -24,6 +25,11 @@ use std::{
 
 pub struct Library {
     connection: Connection,
+}
+
+enum IngestMode {
+    Upsert,
+    RefreshOnly,
 }
 
 impl Library {
@@ -240,12 +246,67 @@ impl Library {
         now: i64,
         refresh: Option<&RefreshMetadata>,
     ) -> Result<IngestStats, StorageError> {
+        self.store_document(
+            subscription_url,
+            content_base_url,
+            document,
+            now,
+            refresh,
+            IngestMode::Upsert,
+        )
+    }
+
+    /// A refresh response can arrive after the user removed the subscription.
+    /// In that case discard the response and return `StorageError::NotFound`.
+    pub fn refresh_fetched_document(
+        &mut self,
+        subscription_url: &str,
+        content_base_url: &str,
+        document: &str,
+        metadata: &RefreshMetadata,
+    ) -> Result<IngestStats, StorageError> {
+        self.store_document(
+            subscription_url,
+            content_base_url,
+            document,
+            metadata.attempted_at,
+            Some(metadata),
+            IngestMode::RefreshOnly,
+        )
+    }
+
+    fn store_document(
+        &mut self,
+        subscription_url: &str,
+        content_base_url: &str,
+        document: &str,
+        now: i64,
+        refresh: Option<&RefreshMetadata>,
+        mode: IngestMode,
+    ) -> Result<IngestStats, StorageError> {
         let parsed = parser::parse_with_source(document, content_base_url)
             .map_err(|error| StorageError::ImportExport(error.to_string()))?;
         let stable_feed_id = feed_id(subscription_url);
         let existing = self.existing_article_ids(&stable_feed_id)?;
         let prepared = ingestion::prepare(parsed, subscription_url, &existing, now);
-        let transaction = self.connection.transaction().map_err(sqlite)?;
+        // Hold the write lock from the existence check through the upsert.
+        // Parsing stays outside the transaction so unsubscribe never waits on it.
+        let transaction = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sqlite)?;
+        let refresh_only = matches!(mode, IngestMode::RefreshOnly);
+        if refresh_only
+            && !transaction
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM feeds WHERE stable_id=?1)",
+                    [&prepared.stable_feed_id],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(sqlite)?
+        {
+            return Err(StorageError::NotFound("feed"));
+        }
         upsert_parsed_feed(&transaction, subscription_url, &prepared, now)?;
         let feed_name: String = transaction
             .query_row(
@@ -258,6 +319,7 @@ impl Library {
             duplicates_in_document: prepared.duplicates_suppressed,
             ..IngestStats::default()
         };
+        let cutoff = now.saturating_sub(RETENTION_SECONDS);
         for incoming in &prepared.articles {
             let existed: bool = transaction
                 .query_row(
@@ -266,6 +328,11 @@ impl Library {
                     |row| row.get(0),
                 )
                 .map_err(sqlite)?;
+            // Publishers may keep expired stories in every response. A regular
+            // refresh may update an older saved story, but must not re-add it.
+            if refresh_only && !existed && incoming.retention_timestamp < cutoff {
+                continue;
+            }
             upsert_article(&transaction, incoming, &prepared.stable_feed_id, now)?;
             update_fts(
                 &transaction,
@@ -402,6 +469,19 @@ impl Library {
             .map_err(sqlite)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(sqlite)
+    }
+
+    /// Keep panel totals and folder rows on the same SQLite snapshot even if
+    /// a refresh commits on another connection between the two queries.
+    pub fn unread_snapshot(
+        &self,
+        limit: usize,
+    ) -> Result<(i64, Vec<UnreadSummaryItem>), StorageError> {
+        let snapshot = self.connection.unchecked_transaction().map_err(sqlite)?;
+        let total = self.unread_count(ArticleScope::Unread)?;
+        let folders = self.unread_folder_summary(limit)?;
+        snapshot.commit().map_err(sqlite)?;
+        Ok((total, folders))
     }
 
     pub fn unread_folder_summary(

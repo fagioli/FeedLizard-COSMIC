@@ -3,6 +3,7 @@ use feedlizard_reader::Document;
 use feedlizard_refresh::{AddFeedResult, RefreshConfig, RefreshCoordinator, RefreshSummary};
 use feedlizard_storage::Library;
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::mpsc::{self, Receiver, Sender},
     thread,
@@ -21,6 +22,12 @@ pub enum Command {
 }
 
 #[derive(Debug)]
+pub struct RefreshCounts {
+    pub summary: RefreshSummary,
+    pub inserted: HashMap<String, usize>,
+}
+
+#[derive(Debug)]
 pub enum Event {
     FeedAdded {
         feed_id: String,
@@ -36,7 +43,7 @@ pub enum Event {
         inserted: usize,
         failed: bool,
     },
-    RefreshComplete(Result<(RefreshSummary, usize), String>),
+    RefreshComplete(Result<RefreshCounts, String>),
     ArticleImagesDiscovered(Vec<(String, String)>),
     FaviconsDiscovered(Vec<(String, String)>),
     ArticleExtracted {
@@ -184,9 +191,14 @@ fn run(
             Command::RefreshAll => Event::RefreshComplete(
                 runtime
                     .block_on(coordinator.refresh_all(library, &token))
-                    .map(|result| {
-                        let inserted = result.feeds.iter().map(|feed| feed.inserted).sum();
-                        (result.summary, inserted)
+                    .map(|result| RefreshCounts {
+                        summary: result.summary,
+                        inserted: result
+                            .feeds
+                            .into_iter()
+                            .filter(|feed| feed.inserted > 0)
+                            .map(|feed| (feed.feed_id, feed.inserted))
+                            .collect(),
                     })
                     .map_err(|error| error.to_string()),
             ),

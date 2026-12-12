@@ -1,5 +1,5 @@
 use feedlizard_core::{domain::RETENTION_SECONDS, identity::feed_id, opml, parser::FeedFormat};
-use feedlizard_storage::{ArticleScope, Library, SCHEMA_VERSION, StorageError};
+use feedlizard_storage::{ArticleScope, Library, RefreshMetadata, SCHEMA_VERSION, StorageError};
 use rusqlite::Connection;
 use std::{
     fs,
@@ -146,6 +146,40 @@ fn ingestion_is_transactional_idempotent_and_updates_existing_articles() {
 }
 
 #[test]
+fn refresh_requires_an_existing_subscription_but_explicit_add_can_restore_it() {
+    let path = DatabasePath::new("removed-feed");
+    let mut ui = Library::open(&path).unwrap();
+    let mut worker = Library::open(&path).unwrap();
+    let url = "https://json.example/feed.json";
+    let metadata = RefreshMetadata {
+        attempted_at: 200,
+        succeeded_at: Some(200),
+        http_status: Some(200),
+        etag: Some("second".into()),
+        last_modified: None,
+        failure_category: None,
+        final_fetch_url: Some(url.into()),
+    };
+    ui.ingest_document(url, JSON, 100).unwrap();
+    let feed = worker.feed(&feed_id(url)).unwrap();
+    ui.remove_subscription(&feed.stable_id).unwrap();
+
+    assert!(matches!(
+        worker.refresh_fetched_document(&feed.normalized_url, url, JSON, &metadata),
+        Err(StorageError::NotFound("feed"))
+    ));
+    assert_eq!(ui.stats().unwrap().feeds, 0);
+    assert_eq!(ui.stats().unwrap().articles, 0);
+
+    let added = worker
+        .ingest_fetched_document(url, url, JSON, 200, Some(&metadata))
+        .unwrap();
+    assert_eq!(added.inserted, 1);
+    assert_eq!(ui.feed(&feed.stable_id).unwrap().etag, metadata.etag);
+    ui.integrity_check().unwrap();
+}
+
+#[test]
 fn bleeping_identity_and_duplicate_subscription_are_constrained() {
     let path = DatabasePath::new("identity");
     let mut library = Library::open(&path).unwrap();
@@ -236,6 +270,45 @@ fn read_and_star_are_independent_and_mark_all_is_set_based() {
 }
 
 #[test]
+fn panel_snapshot_tracks_edits_and_concurrent_read_changes() {
+    let path = DatabasePath::new("panel");
+    let mut library = Library::open(&path).unwrap();
+    let folder = library.create_folder("News", None, 1).unwrap();
+    let url = "https://json.example/feed.json";
+    library.ingest_document(url, JSON, 2).unwrap();
+    library
+        .move_feed(&feed_id(url), Some(folder.id), 3)
+        .unwrap();
+    let panel = Library::open_read_only(&path).unwrap();
+    let (total, rows) = panel.unread_snapshot(5).unwrap();
+    assert_eq!(total, 1);
+    assert_eq!(rows[0].folder_name, "News");
+    library.rename_folder(folder.id, "Daily", 4).unwrap();
+    assert_eq!(panel.unread_snapshot(5).unwrap().1[0].folder_name, "Daily");
+
+    // All unread items are filed in the same folder. Catch mismatched
+    // summaries while a second connection is changing their read status.
+    let writer = Connection::open(&path).unwrap();
+    let toggle = std::thread::spawn(move || {
+        for _ in 0..128 {
+            writer
+                .execute("UPDATE articles SET is_read=1-is_read", [])
+                .unwrap();
+        }
+    });
+    for _ in 0..128 {
+        let (total, rows) = panel.unread_snapshot(5).unwrap();
+        assert_eq!(total, rows.iter().map(|row| row.unread).sum::<i64>());
+    }
+    toggle.join().unwrap();
+
+    library.delete_folder(folder.id).unwrap();
+    let (total, rows) = panel.unread_snapshot(5).unwrap();
+    assert_eq!(total, 1);
+    assert!(rows.is_empty());
+}
+
+#[test]
 fn unread_counts_by_feed_include_zero_count_subscriptions() {
     let path = DatabasePath::new("feed-unread-counts");
     let mut library = Library::open(&path).unwrap();
@@ -287,6 +360,56 @@ fn article_order_uses_best_available_time_for_all_items() {
         .article_page(ArticleScope::Library, 1, second.next.as_ref())
         .unwrap();
     assert_eq!(third.items[0].title, "Published");
+}
+
+#[test]
+fn regular_refresh_skips_only_new_entries_older_than_the_retention_cutoff() {
+    let path = DatabasePath::new("refresh-cutoff");
+    let mut library = Library::open(&path).unwrap();
+    let url = "https://archive.example/feed";
+    let now = 946_684_800 + RETENTION_SECONDS; // Cutoff is 2000-01-01 00:00:00 UTC.
+    let metadata = RefreshMetadata {
+        attempted_at: now,
+        succeeded_at: Some(now),
+        http_status: Some(200),
+        etag: None,
+        last_modified: None,
+        failure_category: None,
+        final_fetch_url: Some(url.into()),
+    };
+    let saved = r#"{"version":"https://jsonfeed.org/version/1.1","title":"Archive","items":[
+        {"id":"saved","title":"Saved","date_published":"1999-01-01T00:00:00Z"},
+        {"id":"read","title":"Read","date_published":"1999-01-01T00:00:00Z"}
+    ]}"#;
+    // Explicit document imports still include historical entries.
+    assert_eq!(
+        library.ingest_document(url, saved, now).unwrap().inserted,
+        2
+    );
+    let starred = library.search("Saved", 10).unwrap().remove(0).stable_id;
+    let read = library.search("Read", 10).unwrap().remove(0).stable_id;
+    library.set_article_starred(&starred, true, now).unwrap();
+    library.mark_article_read(&read, true, now).unwrap();
+    let response = r#"{"version":"https://jsonfeed.org/version/1.1","title":"Archive","items":[
+        {"id":"saved","title":"Corrected","date_published":"1999-01-01T00:00:00Z"},
+        {"id":"read","title":"Updated","date_published":"1999-01-01T00:00:00Z"},
+        {"id":"expired","title":"Expired","date_published":"1999-12-31T23:59:59Z"},
+        {"id":"boundary","title":"Boundary","date_published":"2000-01-01T00:00:00Z"},
+        {"id":"undated","title":"Undated"}
+    ]}"#;
+    let stats = library
+        .refresh_fetched_document(url, url, response, &metadata)
+        .unwrap();
+    assert_eq!((stats.inserted, stats.updated), (2, 2));
+    assert!(library.search("Expired", 10).unwrap().is_empty());
+    assert_eq!(library.stats().unwrap().unread, 3);
+    let saved = library.full_article(&starred).unwrap();
+    assert!(saved.is_starred);
+    assert_eq!(saved.title, "Corrected");
+    let opened = library.full_article(&read).unwrap();
+    assert!(opened.is_read);
+    assert_eq!(opened.title, "Updated");
+    library.integrity_check().unwrap();
 }
 
 #[test]

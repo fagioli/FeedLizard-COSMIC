@@ -214,6 +214,8 @@ impl FeedLizard {
             return dialogs::welcome(size).map(Message::Dialog);
         }
         let compact = size.width < 715.;
+        // The responsive pane excludes the sidebar, unlike the window width.
+        self.reading.compact.set(compact);
         if self.reading.book || compact && self.show_reader && self.reading.article.is_some() {
             return self
                 .reading
@@ -551,10 +553,19 @@ fn binding(key: Key<&str>, mods: Modifiers) -> Option<Shortcut> {
     })
 }
 
+// Back keeps the article cached for a quick return. List actions still
+// target the selected row, but only a visible reader gets reader shortcuts.
+fn targets_hidden_reader(message: &Message, compact: bool, reader_focused: bool) -> bool {
+    compact && !reader_focused && matches!(message, Message::Read(_))
+}
+
 impl FeedLizard {
     pub fn focus_search(&mut self) -> Job {
         if self.library.feeds.is_empty() {
             return Task::none();
+        }
+        if self.core.is_condensed() {
+            self.core.nav_bar_set_toggled(false);
         }
         self.show_reader = false;
         self.search_focused = true;
@@ -577,7 +588,14 @@ impl FeedLizard {
                 Task::none()
             };
         }
+        let navigation_only =
+            self.core.is_condensed() && self.core.nav_bar_active() && self.nav_model().is_some();
+        let reader_focused = self.reading.book || self.show_reader;
         if key == S::Escape {
+            if navigation_only {
+                self.core.nav_bar_set_toggled(false);
+                return Task::none();
+            }
             if self.reading.book || self.show_reader && !self.search_focused {
                 return self.read(Read::Back);
             }
@@ -588,10 +606,13 @@ impl FeedLizard {
                     widget::text_input::focus(widget::Id::new("unfocus-reader")),
                 ]);
             }
-            return self.read(Read::Back);
-        }
-        if self.search_focused && key != S::Quit {
             return Task::none();
+        }
+        if self.search_focused && !navigation_only && key != S::Quit {
+            return Task::none();
+        }
+        if navigation_only && matches!(key, S::Unread | S::Library | S::Starred) {
+            self.core.nav_bar_set_toggled(false);
         }
         if self.reading.book
             && matches!(
@@ -622,19 +643,26 @@ impl FeedLizard {
             S::Unread => Message::Select(Scope::Unread),
             S::Library => Message::Select(Scope::Library),
             S::Starred => Message::Select(Scope::Starred),
+            _ if navigation_only || self.library.feeds.is_empty() => return Task::none(),
             S::Move(next) => return self.move_selection(next),
             S::Open => return self.open_selected(),
-            S::Star | S::Read if !self.show_reader && self.library.selected_index().is_some() => {
-                let item = &self.library.items[self.library.selected_index().unwrap()];
-                if key == S::Star {
-                    Message::SetStar(item.stable_id.clone(), !item.is_starred)
+            S::Star | S::Read => {
+                if !reader_focused && let Some(index) = self.library.selected_index() {
+                    let item = &self.library.items[index];
+                    if key == S::Star {
+                        Message::SetStar(item.stable_id.clone(), !item.is_starred)
+                    } else {
+                        Message::SetRead(item.stable_id.clone(), item.is_unread)
+                    }
                 } else {
-                    Message::SetRead(item.stable_id.clone(), item.is_unread)
+                    Message::Read(if key == S::Star {
+                        Read::Star
+                    } else {
+                        Read::Read
+                    })
                 }
             }
-            S::Up | S::Down if !self.show_reader => return self.move_selection(key == S::Down),
-            S::Read => Message::Read(Read::Read),
-            S::Star => Message::Read(Read::Star),
+            S::Up | S::Down if !reader_focused => return self.move_selection(key == S::Down),
             S::Original => Message::Read(Read::Original),
             S::Copy => Message::Read(Read::Copy),
             S::FullText => Message::Read(Read::FullText),
@@ -645,6 +673,9 @@ impl FeedLizard {
             S::Up => Message::Read(Read::Up),
             S::Down => Message::Read(Read::Down),
         };
+        if targets_hidden_reader(&message, self.reading.compact.get(), reader_focused) {
+            return Task::none();
+        }
         self.update(message)
     }
     fn move_selection(&mut self, next: bool) -> Job {
@@ -682,6 +713,54 @@ impl FeedLizard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compact_list_never_sends_shortcuts_to_a_cached_article() {
+        for command in [
+            Read::Next,
+            Read::Previous,
+            Read::FullText,
+            Read::Book,
+            Read::Zoom(5),
+            Read::Original,
+            Read::Copy,
+            Read::Read,
+            Read::Star,
+        ] {
+            let message = Message::Read(command);
+            assert!(targets_hidden_reader(&message, true, false));
+            assert!(!targets_hidden_reader(&message, false, false));
+            assert!(!targets_hidden_reader(&message, true, true));
+        }
+        for message in [
+            Message::SetStar("selected".into(), true),
+            Message::SetRead("selected".into(), true),
+            Message::Refresh(false),
+        ] {
+            assert!(!targets_hidden_reader(&message, true, false));
+        }
+    }
+
+    #[test]
+    fn list_navigation_keys_are_distinct_from_reader_keys() {
+        for (key, expected) in [
+            (Named::ArrowUp, Shortcut::Up),
+            (Named::ArrowDown, Shortcut::Down),
+            (Named::Enter, Shortcut::Open),
+            (Named::PageUp, Shortcut::Previous),
+            (Named::PageDown, Shortcut::Next),
+        ] {
+            assert_eq!(binding(Key::Named(key), Modifiers::empty()), Some(expected));
+        }
+        assert_eq!(
+            binding(Key::Character("j"), Modifiers::empty()),
+            Some(Shortcut::Move(true))
+        );
+        assert_eq!(
+            binding(Key::Character("k"), Modifiers::empty()),
+            Some(Shortcut::Move(false))
+        );
+    }
+
     #[test]
     fn keyboard_distinguishes_text_controls_and_reader_commands() {
         assert_eq!(

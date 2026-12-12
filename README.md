@@ -26,6 +26,18 @@ your distribution, desktop, package and steps to reproduce the problem.
 
 [Light appearance](docs/screenshots/feedlizard-light.png) · [First launch](docs/screenshots/feedlizard-welcome.png)
 
+## COSMIC panel applet
+
+The [optional FeedLizard applet](docs/APPLET.md) shows the unread count on
+your panel or dock. Open the menu to jump to Unread, choose a folder or
+refresh feeds. When the reader closes, the badge clears and the menu offers
+to launch it again.
+
+The `feedlizard` **.deb built from this checkout** includes the reader and
+applet. The published **Beta 2** packages don’t include the applet. If you
+use the Flatpak reader, [install the applet separately on the host](docs/APPLET.md#flatpak-reader).
+You choose whether to add it to your panel in COSMIC Settings.
+
 ## Make it yours
 
 - **Discover Feeds** lets you search a built-in directory by site or topic.

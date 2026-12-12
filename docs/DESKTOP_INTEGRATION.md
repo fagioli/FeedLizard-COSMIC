@@ -1,8 +1,8 @@
 # FeedLizard desktop integration
 
-A desktop widget can show unread counts, open the inbox or ask the running
-reader to refresh. The app exposes a small session D-Bus service. Clients
-need no access to the SQLite database.
+A desktop widget can show unread counts, open the inbox or a folder, and
+ask the running reader to refresh. The app exposes a small session D-Bus
+service. Clients need no access to the SQLite database.
 
 ## Try it
 
@@ -32,7 +32,18 @@ The method returns a single string. This example shows the decoded JSON.
 The total covers the whole library. The folder list includes up to five
 folders with unread articles, sorted by count from highest to lowest. Each
 folder counts its own feeds. Unfiled feeds and folders outside the top five
-can make the total larger than the sum of the listed counts.
+can make the total larger than the sum of the listed counts. The reader
+uses a single SQLite snapshot for the total and all folder rows.
+
+To open Technology in the example above, pass its ID as a signed 64-bit
+integer. Use an ID from your own current snapshot when trying this command.
+
+```sh
+gdbus call --session \
+  --dest io.github.feedlizard.FeedLizard.Integration \
+  --object-path /io/github/feedlizard/FeedLizard/Integration \
+  --method io.github.feedlizard.FeedLizard.Integration1.OpenFolder 2
+```
 
 ## Service contract
 
@@ -48,11 +59,20 @@ can make the total larger than the sum of the listed counts.
 | `UnreadChanged(string)` | Signal | Supplies a complete replacement snapshot in the same format |
 | `OpenFeedLizard()` | Method | Requests that the app present its window |
 | `OpenUnread()` | Method | Opens the Unread view |
+| `OpenFolder(int64)` | Method | Presents the reader and selects the specified folder |
 | `Refresh()` | Method | Requests a feed refresh |
 
-The three action methods take no arguments and return an empty reply when
-the service accepts the request. A successful reply to `Refresh()` means the
-app received the request. Individual feeds can still fail or be unchanged.
+Action methods return an empty reply when the service accepts the request.
+A successful reply to `Refresh()` means the app received the request.
+Individual feeds can still fail or be unchanged.
+
+`OpenFolder` accepts one positive local folder ID (D-Bus signature `x`).
+It opens the same list as clicking the folder in the sidebar, including
+articles already read. An invalid ID or a deleted folder produces
+`org.freedesktop.DBus.Error.InvalidArgs`. Refresh the snapshot and drop
+the stale selection. This method extends protocol 1. Older readers can
+return `org.freedesktop.DBus.Error.UnknownMethod`, in which case clients
+can offer `OpenUnread()` instead.
 
 ## Connecting a panel widget
 
@@ -63,8 +83,21 @@ app received the request. Individual feeds can still fail or be unchanged.
    owner. Rapid changes can be coalesced.
 3. If the owner disappears, clear the badge. A closed reader and a library
    with zero unread articles are different states.
-4. When the reader is closed, use its desktop entry to launch it. Reconnect
-   and request a fresh snapshot once the service is available again.
+4. When the reader is closed, use its desktop entry to launch it. Wait for
+   the integration bus name before sending actions. FeedLizard registers
+   it once the library is ready. Request a fresh snapshot and use folder
+   IDs from that session. Send actions to the same unique bus owner that
+   supplied the snapshot. A replacement reader may have a different library
+   with the same numerical folder IDs.
+
+The reader retries a failed registration or update after half a second.
+Repeated failures increase the delay up to 30 seconds. Successful delivery
+resets the delay. The applet waits for signals between updates.
+
+Rust clients in this workspace can use `feedlizard-integration` with
+`default-features = false` for the bus constants and serializable snapshot
+types. The default `service` feature adds the reader's database and D-Bus
+service dependencies.
 
 Clients with permission to use the interface can see folder names, local
 folder IDs and unread counts. Keep these out of logs. The interface does

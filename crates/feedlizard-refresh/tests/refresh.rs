@@ -226,7 +226,11 @@ async fn atom_json_and_last_modified_paths_ingest_deterministically() {
     let peak = Arc::new(AtomicUsize::new(0));
     let base = server(
         |request| match request.path.as_str() {
-            "/atom" => response(200, "application/atom+xml", r#"<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>Atom</title><id>urn:atom</id><entry><title>Entry</title><id>urn:entry</id><updated>2026-01-01T00:00:00Z</updated></entry></feed>"#.into()),
+            "/atom" => response(200, "application/atom+xml", r#"<?xml version="1.0"?>
+                <feed xmlns="http://www.w3.org/2005/Atom"><title>Atom</title><id>urn:atom</id>
+                <entry><title>Entry</title><id>urn:entry</id></entry>
+                <entry><title>Expired</title><id>urn:expired</id>
+                <updated>2000-01-01T00:00:00Z</updated></entry></feed>"#.into()),
             "/json" => response(200, "application/feed+json", r#"{"version":"https://jsonfeed.org/version/1.1","title":"JSON","items":[{"id":"json-one","title":"JSON Entry"}]}"#.into()),
             "/modified" if request.headers.contains_key("if-modified-since") => response(304, "application/rss+xml", String::new()),
             "/modified" => { let mut value = response(200, "application/rss+xml", rss("Modified", 1)); value.headers.push(("Last-Modified".into(), "Wed, 21 Oct 2015 07:28:00 GMT".into())); value },
@@ -254,6 +258,7 @@ async fn atom_json_and_last_modified_paths_ingest_deterministically() {
         (first.summary.successful, library.stats().unwrap().articles),
         (3, 3)
     );
+    assert!(library.search("Expired", 10).unwrap().is_empty());
     let modified_id = feed_id(&format!("{base}/modified"));
     let second = service
         .refresh_one(&mut library, &modified_id, &CancellationToken::default())
@@ -345,6 +350,52 @@ async fn refresh_all_isolates_failure_and_bounds_global_and_host_work() {
 }
 
 #[tokio::test]
+async fn unsubscribe_during_refresh_discards_the_response() {
+    let (directory, mut library) = library();
+    let path = directory.path().join("library.sqlite");
+    let base = server(
+        move |request| {
+            // The worker has already read the subscription. Remove it through
+            // another connection before sending the response, without sleeps.
+            let mut ui = Library::open(&path).unwrap();
+            let feed = ui
+                .list_feeds()
+                .unwrap()
+                .into_iter()
+                .find(|feed| feed.fetch_url.ends_with(request.path.as_str()))
+                .unwrap();
+            ui.remove_subscription(&feed.stable_id).unwrap();
+            match request.path.as_str() {
+                "/updated" => response(200, "application/rss+xml", rss("Late", 2)),
+                "/unchanged" => response(304, "application/rss+xml", String::new()),
+                _ => panic!("unexpected feed request"),
+            }
+        },
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicUsize::new(0)),
+    )
+    .await;
+    for name in ["updated", "unchanged"] {
+        let url = format!("{base}/{name}");
+        library
+            .add_subscription(&url, name, FeedFormat::Rss, None, 1)
+            .unwrap();
+    }
+    let result = coordinator(2, 1)
+        .refresh_all(&mut library, &CancellationToken::default())
+        .await
+        .unwrap();
+    assert_eq!(result.summary.cancelled, 2);
+    assert_eq!(result.summary.failed, 0);
+    for feed in result.feeds {
+        assert_eq!((feed.inserted, feed.updated), (0, 0));
+        assert_eq!(feed.failure, None);
+    }
+    assert_eq!(library.stats().unwrap().feeds, 0);
+    assert_eq!(library.stats().unwrap().articles, 0);
+}
+
+#[tokio::test]
 async fn cancellation_and_offline_failure_preserve_local_state() {
     let active = Arc::new(AtomicUsize::new(0));
     let peak = Arc::new(AtomicUsize::new(0));
@@ -415,11 +466,19 @@ async fn add_feed_and_discovery_use_production_paths() {
         .add_url(&mut library, &format!("{base}/dated"), &token)
         .await
         .unwrap();
-    let feedlizard_refresh::AddFeedResult::Added { ingest, .. } = dated else {
+    let feedlizard_refresh::AddFeedResult::Added { feed_id, ingest } = dated else {
         panic!()
     };
     assert_eq!(ingest.inserted, 1);
     assert_eq!(library.stats().unwrap().articles, 5);
+    let refreshed = service
+        .refresh_one(&mut library, &feed_id, &token)
+        .await
+        .unwrap();
+    assert_eq!(refreshed.state, RefreshState::Updated);
+    assert_eq!((refreshed.inserted, refreshed.updated), (0, 1));
+    assert_eq!(library.stats().unwrap().unread, 5);
+    assert!(library.search("Old", 10).unwrap().is_empty());
     let discovered = service
         .add_url(&mut library, &format!("{base}/page"), &token)
         .await

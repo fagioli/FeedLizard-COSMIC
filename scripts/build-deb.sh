@@ -7,6 +7,10 @@ arch=$(dpkg --print-architecture)
 output_dir=${1:-dist}
 mkdir -p "$output_dir"
 output_dir=$(realpath "$output_dir")
+# The asset helpers read metadata for both packages in offline mode.
+if [[ -z ${FEEDLIZARD_LIBCOSMIC:-} || -z ${FEEDLIZARD_COSMIC_PANEL:-} ]]; then
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+fi
 if [[ -z ${FEEDLIZARD_BINARY:-} ]]; then
     cargo build --locked --release -p feedlizard-app
 fi
@@ -34,13 +38,15 @@ chmod 755 "$root/usr/bin/feedlizard"
 install -Dm644 "data/$app_id.desktop" "$root/usr/share/applications/$app_id.desktop"
 install -Dm644 "data/$app_id.metainfo.xml" "$root/usr/share/metainfo/$app_id.metainfo.xml"
 install -Dm644 "data/$app_id.png" "$root/usr/share/icons/hicolor/512x512/apps/$app_id.png"
-install -Dm644 LICENSE "$root/usr/share/doc/feedlizard/copyright"
-install -m644 THIRD_PARTY_NOTICES.md "$root/usr/share/doc/feedlizard/"
-scripts/install-cosmic-assets.sh "$root/usr/share/feedlizard/icons" "$root/usr/share/doc/feedlizard"
+docs=$root/usr/share/doc/feedlizard
+install -Dm644 LICENSE "$docs/copyright"
+install -m644 THIRD_PARTY_NOTICES.md TRADEMARKS.md "$docs/"
+scripts/install-cosmic-assets.sh "$root/usr/share/feedlizard/icons" "$docs"
+scripts/stage-deb-applet.sh "$root" "$docs"
 
 cd "$work"
 mkdir -p debian "$root/DEBIAN"
-package_version=${version/-/\~}-2
+package_version=${version/-/\~}-3
 maintainer='Brian Fagioli <63678176+fagioli@users.noreply.github.com>'
 cat > debian/control <<CONTROL
 Source: feedlizard
@@ -51,22 +57,25 @@ Homepage: https://github.com/fagioli/FeedLizard-COSMIC
 
 Package: feedlizard
 Architecture: any
+Conflicts: feedlizard-applet
+Replaces: feedlizard-applet
 Depends: \${shlibs:Depends}, libwayland-client0, libwayland-cursor0, libx11-6, libx11-xcb1, libxi6, libxkbcommon-x11-0, ca-certificates
 Recommends: default-dbus-session-bus | dbus-session-bus, xdg-desktop-portal, xdg-desktop-portal-backend, xdg-utils
 Suggests: gnome-keyring
 Description: Native RSS, Atom, and JSON Feed reader
  Read feeds offline, import OPML subscriptions and optionally back them up
  using encrypted Nostr snapshots.
+ Includes an optional COSMIC panel applet for unread counts and quick access.
 CONTROL
 cat > debian/changelog <<CHANGELOG
 feedlizard ($package_version) unstable; urgency=medium
 
-  * Package FeedLizard $version for Linux.
+  * Bundle the FeedLizard reader and optional COSMIC panel applet.
 
  -- $maintainer  $(date -R)
 CHANGELOG
 # The display backends also dlopen libraries listed explicitly above.
-dpkg-shlibdeps "$exe"
+dpkg-shlibdeps "$exe" "$root/usr/bin/feedlizard-applet"
 dpkg-gencontrol -P"$root"
 # GitHub normalizes tildes in release asset names. Keep checksums portable.
 file_version=${package_version/\~/.}

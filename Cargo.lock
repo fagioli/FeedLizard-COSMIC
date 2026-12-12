@@ -1315,6 +1315,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "cosmic-panel-config"
+version = "1.12.0"
+source = "git+https://github.com/pop-os/cosmic-panel#682cd41ba7f586659356de61cd608641a9892e98"
+dependencies = [
+ "anyhow",
+ "cosmic-config",
+ "serde",
+ "smithay-client-toolkit",
+ "tracing",
+ "wayland-protocols-wlr",
+ "xdg-shell-wrapper-config",
+]
+
+[[package]]
 name = "cosmic-protocols"
 version = "0.2.0"
 source = "git+https://github.com/pop-os/cosmic-protocols#7410f60f26c711ee4b69e42453cb913fbfeb1922"
@@ -2028,6 +2042,19 @@ dependencies = [
  "url",
  "zbus 5.19.0",
  "zeroize",
+]
+
+[[package]]
+name = "feedlizard-applet"
+version = "1.0.0-beta.2"
+dependencies = [
+ "feedlizard-integration",
+ "futures-util",
+ "image",
+ "libcosmic",
+ "serde_json",
+ "tokio",
+ "zbus 5.19.0",
 ]
 
 [[package]]
@@ -3813,6 +3840,7 @@ dependencies = [
  "cosmic-config",
  "cosmic-freedesktop-icons",
  "cosmic-launch",
+ "cosmic-panel-config",
  "cosmic-settings-daemon-zbus",
  "cosmic-theme",
  "css-color",
@@ -3837,8 +3865,10 @@ dependencies = [
  "log",
  "palette",
  "phf 0.14.0",
+ "ron",
  "roxmltree 0.21.1",
  "rust-embed",
+ "rustix 1.1.6",
  "serde",
  "slotmap",
  "taffy",
@@ -8440,6 +8470,15 @@ name = "xdg"
 version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2fb433233f2df9344722454bc7e96465c9d03bff9d77c248f9e7523fe79585b5"
+
+[[package]]
+name = "xdg-shell-wrapper-config"
+version = "1.12.0"
+source = "git+https://github.com/pop-os/cosmic-panel#682cd41ba7f586659356de61cd608641a9892e98"
+dependencies = [
+ "serde",
+ "wayland-protocols-wlr",
+]
 
 [[package]]
 name = "xkbcommon"

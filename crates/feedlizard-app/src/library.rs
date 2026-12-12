@@ -159,6 +159,36 @@ impl Library {
             }
         }
     }
+    fn begin_reload(&mut self) {
+        self.loading = true;
+        self.pending = 0;
+        self.more = None;
+    }
+
+    // Use the scope visible at completion, even if it changed mid-refresh.
+    // Return true to fill an empty list, otherwise leave existing rows in place.
+    fn record_automatic_refresh(&mut self, inserted: &HashMap<String, usize>) -> bool {
+        if !self.query.trim().is_empty() || inserted.is_empty() {
+            return false;
+        }
+        let count = match &self.scope {
+            Scope::Library | Scope::Unread => inserted.values().sum(),
+            Scope::Feed(id) => inserted.get(id).copied().unwrap_or_default(),
+            Scope::Folder(id) => self
+                .feeds
+                .iter()
+                .filter(|feed| feed.folder_id == Some(*id))
+                .filter_map(|feed| inserted.get(&feed.stable_id))
+                .sum(),
+            Scope::Starred => 0,
+        };
+        if self.items.is_empty() {
+            return count > 0;
+        }
+        self.pending += count;
+        false
+    }
+
     fn replace(&mut self, items: Vec<ArticleListItem>, more: Option<PageCursor>, append: bool) {
         if append {
             self.items.extend(items);
@@ -175,9 +205,8 @@ impl Library {
 
 impl FeedLizard {
     pub fn reload(&mut self) {
+        self.library.begin_reload();
         let query = self.library.query.trim();
-        self.library.loading = true;
-        self.library.pending = 0;
         self.worker.send(if query.is_empty() {
             Command::LoadArticles(self.library.scope.clone())
         } else {
@@ -214,7 +243,6 @@ impl FeedLizard {
         self.library.opening = None;
         self.library.submit_pending = false;
         self.library.items.clear();
-        self.library.more = None;
         self.reading.clear();
         self.media.load_article(&self.reading);
         self.reload();
@@ -226,14 +254,13 @@ impl FeedLizard {
         self.library.search_serial += 1;
         let serial = self.library.search_serial;
         self.library.selected = None;
-        self.library.more = None;
         self.library.opening = None;
-        self.library.loading = true;
         self.show_reader = false;
         if self.library.query.trim().is_empty() {
             self.reload();
             return top("stories");
         }
+        self.library.begin_reload();
         Task::batch([
             top("stories"),
             Task::perform(
@@ -313,7 +340,10 @@ impl FeedLizard {
                 next,
                 append,
             } => {
-                if self.library.scope == scope && self.library.query.trim().is_empty() {
+                if self.library.scope == scope
+                    && self.library.query.trim().is_empty()
+                    && (!append || !self.library.loading)
+                {
                     self.media.load_list(&items, append, &self.network);
                     self.library.replace(items, next, append);
                 }
@@ -377,7 +407,7 @@ impl FeedLizard {
                 if let Some(open) = self.reading.article.as_mut().filter(|a| a.stable_id == id) {
                     open.is_starred = starred;
                 }
-                if !starred && self.library.scope == Scope::Starred {
+                if self.library.scope == Scope::Starred && self.library.query.trim().is_empty() {
                     self.reload();
                 }
                 self.worker.send(Command::LoadNavigation);
@@ -444,27 +474,23 @@ impl FeedLizard {
             Event::RefreshComplete(result) => {
                 self.refreshing = false;
                 let automatic = std::mem::take(&mut self.automatic);
-                let (summary, count) = match result {
+                let counts = match result {
                     Ok(data) => data,
                     Err(err) => return self.toast(err),
                 };
                 self.worker.send(Command::LoadNavigation);
                 if automatic {
-                    if count > 0
-                        && self.library.query.trim().is_empty()
-                        && matches!(self.library.scope, Scope::Library | Scope::Unread)
-                    {
-                        if self.library.items.is_empty() {
-                            self.reload()
-                        } else {
-                            self.library.pending += count;
-                        }
+                    if self.library.record_automatic_refresh(&counts.inserted) {
+                        self.reload();
                     }
                 } else {
                     self.reload();
-                    let mut msg = added(count);
-                    if summary.failed > 0 {
-                        msg.push_str(&format!("  ·  {} feeds couldn’t refresh", summary.failed));
+                    let mut msg = added(counts.inserted.values().sum());
+                    if counts.summary.failed > 0 {
+                        msg.push_str(&format!(
+                            "  ·  {} feeds couldn’t refresh",
+                            counts.summary.failed
+                        ));
                     }
                     return self.toast(msg);
                 }
@@ -512,5 +538,87 @@ fn added(n: usize) -> String {
         0 => "No new articles".to_owned(),
         1 => "1 new article".to_owned(),
         n => format!("{n} new articles"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use feedlizard_storage::ArticleScope;
+
+    #[test]
+    fn automatic_refresh_follows_the_current_list() {
+        let mut db = feedlizard_storage::Library::open(":memory:").unwrap();
+        db.import_opml(
+            include_str!("../../../fixtures/compatibility/library.opml"),
+            1,
+        )
+        .unwrap();
+        db.ingest_document(
+            "https://json.example/feed.json",
+            include_str!("../../../fixtures/compatibility/json-feed.json"),
+            2,
+        )
+        .unwrap();
+        let mut library = Library {
+            feeds: db.list_feeds().unwrap(),
+            ..Library::default()
+        };
+        let folder = library.feeds.iter().find_map(|f| f.folder_id).unwrap();
+        let inserted = library
+            .feeds
+            .iter()
+            .map(|f| {
+                (
+                    f.stable_id.clone(),
+                    if f.folder_id.is_some() { 2 } else { 5 },
+                )
+            })
+            .collect::<HashMap<_, _>>();
+
+        library.scope = Scope::Folder(folder);
+        assert!(library.record_automatic_refresh(&inserted));
+        assert_eq!(library.pending, 0);
+        library.scope = Scope::Feed("unrelated".into());
+        assert!(!library.record_automatic_refresh(&inserted));
+
+        library.items = db
+            .article_page(ArticleScope::Library, 10, None)
+            .unwrap()
+            .items;
+        let feed = library.items[0].feed_stable_id.clone();
+        for (scope, expected) in [
+            (Scope::Library, 9),
+            (Scope::Unread, 9),
+            (Scope::Starred, 0),
+            (Scope::Folder(folder), 4),
+            (Scope::Feed(feed), 5),
+        ] {
+            library.scope = scope;
+            library.pending = 0;
+            assert!(!library.record_automatic_refresh(&inserted));
+            assert_eq!(library.pending, expected);
+        }
+        library.query = "news".into();
+        library.begin_reload();
+        assert!(!library.record_automatic_refresh(&inserted));
+        assert_eq!(library.pending, 0);
+    }
+
+    #[test]
+    fn reload_invalidates_pagination_and_pending_articles() {
+        let mut library = Library {
+            more: Some(PageCursor {
+                before_id: "old".into(),
+                before_timestamp: 10,
+            }),
+            pending: 3,
+            loading: false,
+            ..Library::default()
+        };
+        library.begin_reload();
+        assert!(library.loading);
+        assert!(library.more.is_none());
+        assert_eq!(library.pending, 0);
     }
 }

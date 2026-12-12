@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=FeedLizard
+Comment=See unread article counts and open your feeds
+Type=Application
+Icon=io.github.feedlizard.FeedLizardApplet
+Exec=feedlizard-applet
+Terminal=false
+StartupNotify=true
+Categories=Utility;X-COSMIC;
+Keywords=COSMIC;Applet;Feeds;RSS;Atom;Unread;
+NoDisplay=true
+X-CosmicApplet=true
+X-CosmicHoverPopup=Auto

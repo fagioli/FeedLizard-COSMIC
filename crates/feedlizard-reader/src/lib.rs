@@ -1,3 +1,4 @@
+use ego_tree::{NodeRef, iter::Edge};
 use scraper::{Html, node::Node};
 use std::{error::Error, fmt};
 use url::Url;
@@ -12,17 +13,45 @@ pub struct Document {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
-    Heading { level: u8, text: String },
-    Paragraph { text: String, links: Vec<Link> },
+    Heading {
+        level: u8,
+        text: String,
+    },
+    Paragraph {
+        text: String,
+        links: Vec<Link>,
+    },
+    StyledText {
+        style: PageStyle,
+        text: String,
+        links: Vec<Link>,
+    },
     Quote(String),
     Code(String),
     ListItem(String),
-    Image { url: String, alt: String },
+    Image {
+        url: String,
+        alt: String,
+    },
+}
+
+impl Block {
+    pub fn as_text(&self) -> Option<(PageStyle, &str, &[Link])> {
+        Some(match self {
+            Self::Heading { level, text } => (PageStyle::Heading(*level), text, &[]),
+            Self::Paragraph { text, links } => (PageStyle::Body, text, links),
+            Self::StyledText { style, text, links } => (*style, text, links),
+            Self::Quote(text) => (PageStyle::Quote, text, &[]),
+            Self::Code(text) => (PageStyle::Code, text, &[]),
+            Self::ListItem(text) => (PageStyle::ListItem, text, &[]),
+            Self::Image { .. } => return None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Link {
-    /// Byte offset of the link text within its paragraph or page fragment.
+    /// Byte offset of the link text within its block or page fragment.
     pub start: usize,
     pub text: String,
     pub url: String,
@@ -108,7 +137,7 @@ pub fn paginate(
     let mut pages = Vec::new();
     let mut chunks = Vec::new();
     let mut remaining = page_height;
-    for block in &document.blocks {
+    for (index, block) in document.blocks.iter().enumerate() {
         if let Block::Image { url, alt } = block {
             if !chunks.is_empty() && image_height > remaining {
                 pages.push(Page {
@@ -126,11 +155,7 @@ pub fn paginate(
             continue;
         }
 
-        let (text, style) = page_text(block);
-        let links = match block {
-            Block::Paragraph { links, .. } => links.as_slice(),
-            _ => &[],
-        };
+        let (style, text, links) = block.as_text().expect("images are handled separately");
         let mut start = 0;
         while start < text.len() {
             let tail = &text[start..];
@@ -139,7 +164,11 @@ pub fn paginate(
             if end < text.len() {
                 // Keep whole words together and prefer complete lines of code.
                 let boundary = if style == PageStyle::Code {
-                    tail[..fit].rfind('\n')
+                    if tail[fit..].starts_with('\n') {
+                        Some(fit)
+                    } else {
+                        tail[..fit].rfind('\n')
+                    }
                 } else if tail[fit..].starts_with(char::is_whitespace) {
                     Some(fit)
                 } else {
@@ -161,6 +190,28 @@ pub fn paginate(
 
             let visible = &text[start..end];
             let height = measure(visible, style);
+            // Start a section on the next page if only the heading (or part
+            // of it) fits here. Never force a break on an empty page.
+            if start == 0 && !chunks.is_empty() && matches!(style, PageStyle::Heading(_)) {
+                let needs_break = end < text.len()
+                    || document.blocks.get(index + 1).is_some_and(|next| {
+                        let first_line = match next.as_text() {
+                            Some((style, text, _)) => {
+                                let first = text.split_whitespace().next().unwrap_or_default();
+                                measure(&first[..first.floor_char_boundary(32)], style)
+                            }
+                            None => image_height,
+                        };
+                        height.saturating_add(block_gap).saturating_add(first_line) > remaining
+                    });
+                if needs_break {
+                    pages.push(Page {
+                        chunks: std::mem::take(&mut chunks),
+                    });
+                    remaining = page_height;
+                    continue;
+                }
+            }
             chunks.push(PageChunk::Text {
                 style,
                 text: visible.to_owned(),
@@ -187,18 +238,7 @@ pub fn paginate(
     pages
 }
 
-fn page_text(block: &Block) -> (&str, PageStyle) {
-    match block {
-        Block::Heading { level, text } => (text, PageStyle::Heading(*level)),
-        Block::Paragraph { text, .. } => (text, PageStyle::Body),
-        Block::Quote(text) => (text, PageStyle::Quote),
-        Block::Code(text) => (text, PageStyle::Code),
-        Block::ListItem(text) => (text, PageStyle::ListItem),
-        Block::Image { .. } => unreachable!("images are handled separately"),
-    }
-}
-
-/// Exponential lookahead limits how much text Pango lays out when a very
+/// Exponential lookahead limits how much text the renderer lays out when a very
 /// long paragraph runs over many pages. Byte boundaries also allow wrapping
 /// text without spaces (e.g. a long URL or a paragraph in Japanese).
 fn fitting_prefix(
@@ -288,81 +328,91 @@ pub fn extract_article(input: &str, base_url: &str) -> Result<Document, ReaderEr
     }
     let base = Url::parse(base_url).map_err(|_| ReaderError::InvalidBaseUrl)?;
     let html = Html::parse_document(input);
-    let selectors = [
-        "article",
-        "main",
-        "[role='main']",
-        ".article-content",
-        ".article-body",
-        ".entry-content",
-        ".post-content",
-        "#article-content",
-        "#article-body",
-    ];
-    let mut best = None;
-    for selector_text in selectors {
-        let Ok(selector) = scraper::Selector::parse(selector_text) else {
-            continue;
-        };
-        let candidate = html
-            .select(&selector)
-            .map(|element| (element.text().map(str::len).sum::<usize>(), element))
-            .filter(|(length, _)| *length >= 120)
-            .max_by_key(|(length, _)| *length);
-        if candidate.is_some() {
-            best = candidate;
-            break;
-        }
-    }
     let mut blocks = Vec::new();
-    if let Some((_, element)) = best {
-        // A publisher's article wrapper often includes its byline, share
-        // controls, and related stories alongside the actual reading text.
-        let body_selector = scraper::Selector::parse(
-            "[itemprop='articleBody'], .entry-content, .wp-block-post-content, .article-body, .article-content, .post-content, #article-body, #article-content",
-        )
-        .expect("valid article body selector");
-        let body = element
-            .select(&body_selector)
-            .filter(|body| {
-                // A main container may also contain cards for other articles.
-                !body
-                    .ancestors()
-                    .take_while(|node| node.id() != element.id())
-                    .any(|node| {
-                        node.value()
-                            .as_element()
-                            .is_some_and(|tag| tag.name() == "article")
-                    })
-            })
-            .map(|body| (body.text().map(str::len).sum::<usize>(), body))
-            .filter(|(length, _)| *length >= 120)
-            .max_by_key(|(length, _)| *length)
-            .map_or(element, |(_, body)| body);
-        collect_blocks(*body, Some(&base), &mut blocks)?;
-    } else if let Ok(selector) = scraper::Selector::parse("body")
-        && let Some(body) = html.select(&selector).next()
-    {
-        collect_blocks(*body, Some(&base), &mut blocks)?;
-    }
+    collect_blocks(article_body(html.tree.root()), Some(&base), &mut blocks)?;
     Ok(Document { blocks })
 }
 
-fn collect_blocks(
-    node: ego_tree::NodeRef<'_, Node>,
-    base: Option<&Url>,
-    blocks: &mut Vec<Block>,
-) -> Result<(), ReaderError> {
-    use ego_tree::iter::Edge;
+// Accumulate each text node once. Rescanning every candidate's descendants
+// would make deeply nested article or entry-content wrappers quadratic.
+fn article_body(root: NodeRef<'_, Node>) -> NodeRef<'_, Node> {
+    const MIN_BYTES: usize = 120;
+    struct Region<'a> {
+        node: NodeRef<'a, Node>,
+        bytes: usize,
+        explicit: bool,
+        body: Option<NodeRef<'a, Node>>,
+    }
+    let body_selector = scraper::Selector::parse(
+        "[itemprop='articleBody'], .entry-content, .wp-block-post-content, .article-body, .article-content, .post-content, #article-body, #article-content",
+    )
+    .expect("valid article body selector");
+    let mut regions: Vec<Region<'_>> = Vec::new();
+    let mut fallback = root;
+    let mut best = None;
+    let mut best_size = 0;
+    for (node, opening) in visible_edges(root) {
+        if let Some(text) = node.value().as_text() {
+            if opening && let Some(region) = regions.last_mut() {
+                region.bytes += text.trim().len();
+            }
+            continue;
+        }
+        let Some(element) = scraper::ElementRef::wrap(node) else {
+            continue;
+        };
+        let name = element.value().name();
+        if opening {
+            if name == "body" {
+                fallback = node;
+            }
+            let explicit = body_selector.matches(&element);
+            if explicit
+                || matches!(name, "article" | "main")
+                || element.attr("role") == Some("main")
+            {
+                regions.push(Region {
+                    node,
+                    bytes: 0,
+                    explicit,
+                    body: None,
+                });
+            }
+        } else if let Some(region) = regions.pop_if(|r| r.node.id() == node.id()) {
+            // Article cards are independent stories. Their text should not
+            // inflate the score of a surrounding main or article.
+            if name != "article"
+                && let Some(parent) = regions.last_mut()
+            {
+                parent.bytes += region.bytes;
+                let body = if region.explicit && region.bytes >= MIN_BYTES {
+                    Some(node)
+                } else {
+                    region.body
+                };
+                if let Some(body) = body {
+                    // Keep sibling sections together instead of dropping all
+                    // but the longest part of a multipart article.
+                    parent.body = Some(if parent.body.is_some() {
+                        parent.node
+                    } else {
+                        body
+                    });
+                }
+            } else if region.bytes >= MIN_BYTES && region.bytes > best_size {
+                best_size = region.bytes;
+                best = Some(region.body.unwrap_or(node));
+            }
+        }
+    }
+    best.unwrap_or(fallback)
+}
 
-    let mut inline = InlineText::default();
-    let mut styles = vec![PageStyle::Body];
-    let mut lists = Vec::new();
+// Scoring and rendering must see the same content, including when an entire
+// article sits inside a hidden container.
+fn visible_edges(root: NodeRef<'_, Node>) -> impl Iterator<Item = (NodeRef<'_, Node>, bool)> {
     let mut hidden = None;
-
-    // Visit inline content just once, including nested links and images.
-    // Iteration also keeps deeply nested publisher HTML off the call stack.
-    for edge in node.traverse() {
+    root.traverse().filter_map(move |edge| {
         let (child, opening) = match edge {
             Edge::Open(child) => (child, true),
             Edge::Close(child) => (child, false),
@@ -371,25 +421,16 @@ fn collect_blocks(
             if !opening && child.id() == id {
                 hidden = None;
             }
-            continue;
+            return None;
         }
-        let style = *styles.last().expect("base style");
-        if let Some(value) = child.value().as_text() {
-            if opening {
-                inline.append(value, style);
-            }
-            continue;
-        }
-        let Some(element) = child.value().as_element() else {
-            continue;
-        };
-        let name = element.name();
         if opening
+            && let Some(element) = child.value().as_element()
             && (element.attr("hidden").is_some()
                 || element.attr("aria-hidden") == Some("true")
                 || matches!(
-                    name,
-                    "script"
+                    element.name(),
+                    "head"
+                        | "script"
                         | "style"
                         | "noscript"
                         | "iframe"
@@ -405,9 +446,33 @@ fn collect_blocks(
                 ))
         {
             hidden = Some(child.id());
+            return None;
+        }
+        Some((child, opening))
+    })
+}
+
+fn collect_blocks(
+    node: NodeRef<'_, Node>,
+    base: Option<&Url>,
+    blocks: &mut Vec<Block>,
+) -> Result<(), ReaderError> {
+    let mut inline = InlineText::default();
+    let mut styles = vec![PageStyle::Body];
+    let mut lists = Vec::new();
+
+    for (child, opening) in visible_edges(node) {
+        let style = *styles.last().expect("base style");
+        if let Some(value) = child.value().as_text() {
+            if opening {
+                inline.append(value, style);
+            }
             continue;
         }
-
+        let Some(element) = child.value().as_element() else {
+            continue;
+        };
+        let name = element.name();
         let nested_style = match name {
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
                 Some(PageStyle::Heading(name.as_bytes()[1] - b'0'))
@@ -559,11 +624,12 @@ impl InlineText {
             text.insert_str(0, &marker);
         }
         let block = match style {
+            PageStyle::Body => Block::Paragraph { text, links },
+            _ if !links.is_empty() => Block::StyledText { style, text, links },
             PageStyle::Heading(level) => Block::Heading { level, text },
             PageStyle::Code => Block::Code(text),
             PageStyle::Quote => Block::Quote(text),
-            PageStyle::ListItem if links.is_empty() => Block::ListItem(text),
-            _ => Block::Paragraph { text, links },
+            PageStyle::ListItem => Block::ListItem(text),
         };
         push_block(blocks, block)
     }
@@ -674,6 +740,40 @@ mod tests {
     }
 
     #[test]
+    fn only_visible_story_text_counts_toward_selection() {
+        let prose = "A full report with original interviews. ".repeat(8);
+        let noise = "This is not the story. ".repeat(40);
+        let html = format!(
+            "<article hidden>{noise}</article>
+             <div aria-hidden='true'><article>{noise}</article></div>
+             <article><script>{noise}</script>Brief</article>
+             <main><aside><article>{noise}</article></aside>
+             <div class='entry-content'><p>{prose}</p></div>
+             <article>{}</article></main>",
+            "Related story. ".repeat(10)
+        );
+        let doc = extract_article(&html, "https://example.org/news").unwrap();
+        assert_eq!(doc.blocks.len(), 1);
+        assert_eq!(doc.blocks[0].as_text().unwrap().1, prose.trim());
+    }
+
+    #[test]
+    fn keeps_sibling_story_sections_inside_nested_wrappers() {
+        let first = "The opening paragraphs. ".repeat(6);
+        let last = "The closing paragraphs. ".repeat(9);
+        let html = format!(
+            "<article>{}<section class='entry-content'>{first}</section>
+             <section class='entry-content'>{last}</section>{}</article>",
+            "<div class='article-body'>".repeat(512),
+            "</div>".repeat(512)
+        );
+        let doc = extract_article(&html, "https://example.org/news").unwrap();
+        assert_eq!(doc.blocks.len(), 2);
+        assert_eq!(doc.blocks[0].as_text().unwrap().1, first.trim());
+        assert_eq!(doc.blocks[1].as_text().unwrap().1, last.trim());
+    }
+
+    #[test]
     fn rejects_oversized_input() {
         assert_eq!(
             parse_feed_html(&"x".repeat(MAX_HTML_BYTES + 1), None),
@@ -698,6 +798,19 @@ mod tests {
     }
 
     #[test]
+    fn a_section_heading_stays_with_the_first_line_when_possible() {
+        let document =
+            parse_feed_html("<p>Intro</p><h2>Chapter 2</h2><p>Next line</p>", None).unwrap();
+        for (height, lengths) in [(3, vec![1, 2]), (5, vec![3]), (1, vec![1, 1, 1])] {
+            let pages = paginate(&document, height, 1, 1, |_, _| 1);
+            assert_eq!(
+                pages.iter().map(|p| p.chunks.len()).collect::<Vec<_>>(),
+                lengths
+            );
+        }
+    }
+
+    #[test]
     fn pagination_preserves_safe_article_links() {
         let document = Document {
             blocks: vec![Block::Paragraph {
@@ -713,6 +826,56 @@ mod tests {
         assert!(pages.iter().flat_map(|page| &page.chunks).any(|chunk| {
             matches!(chunk, PageChunk::Text { links, .. } if links.iter().any(|link| link.text == "source" && link.url == "https://example.com/source"))
         }));
+    }
+
+    #[test]
+    fn styled_links_keep_their_style_and_byte_offsets_on_the_page() {
+        let doc = parse_feed_html(
+            "<h2><a href='/a'>Café</a></h2>
+             <blockquote><p>See <a href='/b'>details</a></p></blockquote>
+             <pre>  <a href='/c'>run()</a></pre>
+             <ul><li><a href='/d'>More</a></li></ul>",
+            Some("https://example.org/story"),
+        )
+        .unwrap();
+        let pages = paginate(&doc, 200, 8, 40, |_, _| 20);
+        let expected = [
+            (PageStyle::Heading(2), "", "Café", "a"),
+            (PageStyle::Quote, "See ", "details", "b"),
+            (PageStyle::Code, "  ", "run()", "c"),
+            (PageStyle::ListItem, "•  ", "More", "d"),
+        ];
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].chunks.len(), expected.len());
+        for (index, (style, prefix, label, path)) in expected.into_iter().enumerate() {
+            assert_eq!(
+                pages[0].chunks[index],
+                PageChunk::Text {
+                    style,
+                    text: format!("{prefix}{label}"),
+                    links: vec![Link {
+                        start: prefix.len(),
+                        text: label.into(),
+                        url: format!("https://example.org/{path}"),
+                    }],
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_the_last_code_line_when_the_break_is_exact() {
+        let doc = parse_feed_html("<pre>one\ntwo\nthree\nfour</pre>", None).unwrap();
+        let pages = paginate(&doc, 2, 0, 1, |text, _| {
+            1 + text.matches('\n').count() as u32
+        });
+        assert_eq!(pages.len(), 2);
+        for (page, expected) in pages.iter().zip(["one\ntwo", "three\nfour"]) {
+            assert!(matches!(
+                page.chunks.as_slice(),
+                [PageChunk::Text { text, style: PageStyle::Code, .. }] if text == expected
+            ));
+        }
     }
 
     #[test]

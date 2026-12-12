@@ -9,9 +9,21 @@ members = [
     "crates/feedlizard-integration",
     "crates/feedlizard-refresh",
     "crates/feedlizard-app",
+    "crates/feedlizard-applet",
     "crates/feedlizard-dev-cli",
 ]
 resolver = "2"
 
 [workspace.package]
 version = "1.0.0-beta.2"
+
+# Unoptimized software rendering can take longer than the wheel debounce
+# interval on a virtual desktop. Keep application code easy to debug.
+[profile.dev.package.tiny-skia]
+opt-level = 3
+
+[profile.dev.package.iced_tiny_skia]
+opt-level = 2
+
+[profile.dev.package.softbuffer]
+opt-level = 2
