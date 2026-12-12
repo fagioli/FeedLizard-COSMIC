@@ -16,9 +16,9 @@ the total and up to five folders with the most unread articles. Articles
 outside those folders still count toward the total. Refresh requests go to
 the reader, which handles network access and reports any feed errors.
 
-**The published Beta 2 packages don’t include the applet.** With a separately
-installed applet, that reader supports counts, opening Unread and refreshing
-feeds. Opening a folder directly requires a reader built from this checkout.
+**Beta 3 and later** include the applet in the Debian package. Opening a
+folder directly requires a Beta 3 or newer reader. With a separately installed
+applet, Beta 2 supports counts, opening Unread and refreshing feeds.
 
 ## Native Debian package
 

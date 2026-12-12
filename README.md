@@ -33,9 +33,8 @@ your panel or dock. Open the menu to jump to Unread, choose a folder or
 refresh feeds. When the reader closes, the badge clears and the menu offers
 to launch it again.
 
-The `feedlizard` **.deb built from this checkout** includes the reader and
-applet. The published **Beta 2** packages don’t include the applet. If you
-use the Flatpak reader, [install the applet separately on the host](docs/APPLET.md#flatpak-reader).
+Starting with **Beta 3**, the **.deb** includes both the reader and the
+applet. If you use the Flatpak reader, [install the applet separately on the host](docs/APPLET.md#flatpak-reader).
 You choose whether to add it to your panel in COSMIC Settings.
 
 ## Make it yours

@@ -73,9 +73,8 @@ rm "$generator"
 ## Native Debian-format package
 
 Debian 13 (Trixie) and Ubuntu 26.04 use the same `feedlizard` package per
-architecture (amd64 or arm64). **Published Beta 2** (Debian revision `-2`)
-contains the reader only. **This checkout** (revision `-3`) bundles the
-reader and the optional COSMIC panel applet in one file.
+architecture (amd64 or arm64). Starting with **Beta 3**, a single package
+installs both the reader and the optional COSMIC panel applet.
 
 To build that file, install Rust 1.93 or later, `build-essential`, `git`,
 `pkg-config`, `python3`, `libxkbcommon-dev` and `libwayland-dev`. Run

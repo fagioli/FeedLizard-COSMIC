@@ -15,7 +15,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "1.0.0-beta.2"
+version = "1.0.0-beta.3"
 
 # Unoptimized software rendering can take longer than the wheel debounce
 # interval on a virtual desktop. Keep application code easy to debug.

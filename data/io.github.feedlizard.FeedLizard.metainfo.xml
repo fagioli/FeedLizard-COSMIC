@@ -22,6 +22,12 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.0-beta.3" date="2026-12-11" type="development">
+      <description>
+        <p>The Debian package now includes an optional COSMIC panel applet with live unread counts, folder shortcuts and a refresh button.</p>
+        <p>This release improves page turning, article layout and keyboard navigation. It also fixes issues when refreshing feeds while you read or unsubscribe.</p>
+      </description>
+    </release>
     <release version="1.0.0-beta.2" date="2026-12-11" type="development">
       <description><p>First native COSMIC beta with an adaptive library, offline reading, and three reading modes.</p></description>
     </release>
