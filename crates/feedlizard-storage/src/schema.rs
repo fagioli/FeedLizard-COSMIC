@@ -2,7 +2,7 @@ use crate::error::StorageError;
 use rusqlite::Connection;
 use std::time::Duration;
 
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE folders (
@@ -109,6 +109,17 @@ CREATE INDEX articles_unread_order_idx ON articles(is_read, COALESCE(published_a
 CREATE INDEX articles_starred_order_idx ON articles(is_starred, COALESCE(published_at, updated_at, inserted_at) DESC, stable_id DESC);
 "#;
 
+// A panel can still hold a deleted folder's ID. Track the highest allocated
+// ID independently without rebuilding folders or changing any references.
+const MIGRATION_4: &str = r#"
+CREATE TABLE folder_sequence (
+    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+    last_id INTEGER NOT NULL CHECK(last_id >= 0)
+);
+INSERT INTO folder_sequence(singleton, last_id)
+SELECT 1, COALESCE(MAX(id), 0) FROM folders WHERE id > 0;
+"#;
+
 pub(crate) fn configure(connection: &Connection) -> Result<(), StorageError> {
     connection
         .busy_timeout(Duration::from_secs(5))
@@ -161,6 +172,12 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<(), StorageError> {
         .map_err(|error| StorageError::Migration(error.to_string()))?;
     if version == 2 {
         apply_migration(connection, 3, MIGRATION_3)?;
+    }
+    let version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(|error| StorageError::Migration(error.to_string()))?;
+    if version == 3 {
+        apply_migration(connection, 4, MIGRATION_4)?;
     }
     Ok(())
 }
@@ -229,7 +246,36 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!((version, columns), (3, 5));
+        assert_eq!((version, columns), (SCHEMA_VERSION, 5));
+    }
+
+    #[test]
+    fn version_four_preserves_existing_folders_and_seeds_the_counter() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        configure(&connection).unwrap();
+        apply_migration(&mut connection, 1, MIGRATION_1).unwrap();
+        apply_migration(&mut connection, 2, MIGRATION_2).unwrap();
+        apply_migration(&mut connection, 3, MIGRATION_3).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO folders(id, stable_id, name, parent_id, created_at, modified_at)
+                 VALUES (3, 'parent', 'News', NULL, 1, 1), (42, 'child', 'Local', 3, 1, 1);
+                 INSERT INTO feeds(stable_id, normalized_url, fetch_url, display_name,
+                                   publisher_name, format, folder_id, created_at, modified_at)
+                 VALUES ('feed', 'https://example.org/feed', 'https://example.org/feed',
+                         'News', 'News', 'rss', 42, 1, 1);",
+            )
+            .unwrap();
+        migrate(&mut connection).unwrap();
+        let mut library = crate::Library { connection };
+        let folders = library.list_folders().unwrap();
+        let child = folders.iter().find(|folder| folder.id == 42).unwrap();
+        assert_eq!(child.stable_id, "child");
+        assert_eq!(child.parent_id, Some(3));
+        assert_eq!(library.feed("feed").unwrap().folder_id, Some(42));
+        library.delete_folder(42).unwrap();
+        assert_eq!(library.create_folder("World", None, 2).unwrap().id, 43);
+        library.integrity_check().unwrap();
     }
 
     #[test]

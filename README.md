@@ -108,6 +108,10 @@ backups. See the [snapshot protocol](docs/NOSTR_BACKUP_PROTOCOL.md) for details.
 
 ## Build from source
 
+**Testing alongside Beta 3?** Quit FeedLizard and back up the data directory
+before opening your library with this build. It upgrades the database to
+schema 4, which Beta 3 cannot open. See the [rollback notes](docs/DISTRIBUTION.md#repository-retention-and-rollback).
+
 Use Rust 1.93 or newer on a Linux desktop running Wayland or X11.
 On Fedora, install the build dependencies with
 

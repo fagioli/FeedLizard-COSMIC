@@ -66,7 +66,10 @@ impl Library {
         now: i64,
     ) -> Result<FolderRecord, StorageError> {
         let name = checked_name(name, "folder name")?;
-        let transaction = self.connection.transaction().map_err(sqlite)?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sqlite)?;
         let folder = ensure_folder(&transaction, name, parent_id, now)?;
         transaction.commit().map_err(sqlite)?;
         Ok(folder)
@@ -644,7 +647,10 @@ impl Library {
     pub fn import_opml(&mut self, input: &str, now: i64) -> Result<ImportStats, StorageError> {
         let library =
             opml::import(input).map_err(|error| StorageError::ImportExport(error.to_string()))?;
-        let transaction = self.connection.transaction().map_err(sqlite)?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sqlite)?;
         let mut stats = ImportStats {
             failed_entries: library.failures.len(),
             ..ImportStats::default()
@@ -850,11 +856,18 @@ fn ensure_folder(
     now: i64,
 ) -> Result<FolderRecord, StorageError> {
     if let Some(folder)=transaction.query_row("SELECT id,stable_id,name,parent_id,sort_order FROM folders WHERE parent_id IS ?1 AND name=?2 COLLATE NOCASE",params![parent_id,name],map_folder).optional().map_err(sqlite)? { return Ok(folder); }
+    // Reserve an ID only for a new folder. The counter and the insert commit
+    // together, even for nested folders created by an OPML restore.
     let id: i64 = transaction
-        .query_row("SELECT COALESCE(max(id),0)+1 FROM folders", [], |r| {
-            r.get(0)
-        })
-        .map_err(sqlite)?;
+        .query_row(
+            "UPDATE folder_sequence SET last_id = last_id + 1
+             WHERE singleton = 1 AND last_id < ?1 RETURNING last_id",
+            [i64::MAX],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sqlite)?
+        .ok_or_else(|| StorageError::Constraint("no folder ID available".into()))?;
     let stable = format!("folder:v1:{id:016x}");
     transaction.execute("INSERT INTO folders(id,stable_id,name,parent_id,created_at,modified_at) VALUES(?1,?2,?3,?4,?5,?5)",params![id,stable,name,parent_id,now]).map_err(sqlite)?;
     Ok(FolderRecord {

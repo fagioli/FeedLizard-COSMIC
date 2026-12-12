@@ -181,6 +181,12 @@ architectures, verify clients can update from the oldest retained deployment,
 then run `flatpak build-update-repo --prune` only as a reviewed release operation.
 Monitor repository size before each publication; never delete objects blindly.
 
+Rolling back the application leaves its library in place. Before testing a
+build that upgrades the database from schema 3 to 4, quit FeedLizard and back
+up its data directory. Beta 3 and earlier cannot open a schema 4 library.
+Keep the original backup for downgrade, since an OPML export omits reading
+history and stars.
+
 ## Architecture truthfulness
 
 CI uses native GitHub-hosted x86-64 and aarch64 runners for build and test jobs.

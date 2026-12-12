@@ -236,6 +236,42 @@ fn folder_operations_preserve_and_unfile_feeds() {
 }
 
 #[test]
+fn folder_ids_survive_deletion_reopen_and_nested_opml_import() {
+    let path = DatabasePath::new("folder-sequence");
+    let mut library = Library::open(&path).unwrap();
+    let old = library.create_folder("News", None, 1).unwrap();
+    library.delete_folder(old.id).unwrap();
+    drop(library);
+
+    let mut library = Library::open(&path).unwrap();
+    let replacement = library.create_folder("News", None, 2).unwrap();
+    assert!(replacement.id > old.id);
+    assert_ne!(replacement.stable_id, old.stable_id);
+    library.delete_folder(replacement.id).unwrap();
+    assert_eq!(library.import_opml(OPML, 3).unwrap().folders_created, 2);
+    let folders = library.list_folders().unwrap();
+    assert!(folders.iter().all(|folder| folder.id > replacement.id));
+    let child = folders
+        .iter()
+        .find(|folder| folder.parent_id.is_some())
+        .unwrap();
+    library.delete_folder(child.id).unwrap();
+    drop(library);
+
+    let mut library = Library::open(&path).unwrap();
+    assert_eq!(library.import_opml(OPML, 4).unwrap().folders_created, 1);
+    let restored = library.list_folders().unwrap();
+    let new_child = restored
+        .iter()
+        .find(|folder| folder.parent_id.is_some())
+        .unwrap();
+    assert_eq!(new_child.parent_id, child.parent_id);
+    assert!(new_child.id > child.id);
+    assert_ne!(new_child.stable_id, child.stable_id);
+    library.integrity_check().unwrap();
+}
+
+#[test]
 fn read_and_star_are_independent_and_mark_all_is_set_based() {
     let path = DatabasePath::new("state");
     let mut library = Library::open(&path).unwrap();

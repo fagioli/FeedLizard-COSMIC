@@ -343,6 +343,8 @@ mod tests {
         );
 
         library.delete_folder(folder.id).unwrap();
+        // A popup may still have the old row after another folder was added.
+        let replacement = library.create_folder("Science", None, 2).unwrap();
         for id in [i64::MIN, -1, 0, folder.id, i64::MAX] {
             assert!(matches!(
                 interface.open_folder(id),
@@ -350,6 +352,11 @@ mod tests {
             ));
         }
         assert!(received.try_recv().is_err());
+        interface.open_folder(replacement.id).unwrap();
+        assert_eq!(
+            received.try_recv().unwrap(),
+            IntegrationAction::OpenFolder(replacement.id)
+        );
     }
 
     #[test]
