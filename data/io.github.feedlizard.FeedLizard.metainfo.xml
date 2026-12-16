@@ -22,6 +22,12 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.0-rc.2" date="2026-12-16" type="development">
+      <description>
+        <p>Open FeedLizard, Unread or a folder from the COSMIC panel to restore a minimized reader and use keyboard shortcuts right away. Refresh keeps the reader in the background.</p>
+        <p>Update both the reader and the applet. RC2 uses the same library format as RC1. If you are upgrading from a beta, back up your library folder first.</p>
+      </description>
+    </release>
     <release version="1.0.0-rc.1" date="2026-12-15" type="development">
       <description>
         <p>Before opening RC1, quit FeedLizard and copy your library folder somewhere safe. Beta 4 and earlier cannot open the upgraded library.</p>

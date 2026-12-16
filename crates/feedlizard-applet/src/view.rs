@@ -166,6 +166,7 @@ impl Applet {
                     move |app: &mut Applet| {
                         let id = Id::unique();
                         app.popup = Some(id);
+                        app.activation = None;
                         app.notice = None;
                         let mut settings = app.core.applet.get_popup_settings(
                             app.core.main_window_id().unwrap_or(Id::RESERVED),

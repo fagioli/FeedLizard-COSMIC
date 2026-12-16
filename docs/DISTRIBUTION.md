@@ -27,6 +27,30 @@ metadata rather than a second application ID or sandbox. The same ID and branch
 continue at 1.0, so Flatpak updates preserve the SQLite database, settings,
 cache, and Secret Service association. There is no FeedLizard self-updater.
 
+## COSMIC in a virtual machine
+
+On some VMs without accelerated graphics, minimizing **any** window can
+restart the COSMIC session and lose unsaved work. This affects both Debian
+and Flatpak users because the guest desktop handles window management.
+Until the guest is updated, switch workspaces instead of minimizing windows.
+
+On Pop!_OS, save your work and run these commands **inside the VM**.
+
+```sh
+sudo apt update
+sudo apt install --only-upgrade cosmic-comp
+```
+
+Restart the guest to load the updated compositor. There is no need to
+reinstall FeedLizard. On other distributions, use the guest's package
+manager to get a build of `cosmic-comp` that includes the
+[software renderer fix](https://github.com/pop-os/cosmic-comp/commit/aef7e8ba4867202633d7aff5654893a368cf7c0c).
+
+On Pop!_OS 26.04 ARM64, we reproduced the crash with `0681eaf` and verified
+minimize and restore with `93efbab`. You can check the installed and available
+package versions with `apt policy cosmic-comp`. If your distribution has
+not shipped the fix, avoid minimizing windows until it does.
+
 ## Standalone bundle
 
 Install a downloaded bundle for your architecture.
@@ -187,7 +211,8 @@ when you upgrade. Each format has its own library.
 If you set `FEEDLIZARD_DB_PATH`, back up that file and any accompanying
 `-wal` and `-shm` files instead.
 
-RC1 upgrades the database to schema 5 on first launch.
+RC1 and RC2 use schema 5. Upgrading from RC1 keeps that format.
+Opening a beta library upgrades it to schema 5 on first launch.
 It adds local reading positions and an index for unread counts. Beta 4 opens
 schema 4 and cannot read schema 5. To downgrade, quit FeedLizard, set the
 upgraded library aside, and restore the original backup before starting the

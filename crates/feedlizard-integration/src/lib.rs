@@ -32,8 +32,9 @@ pub struct IntegrationState {
     pub folders: Vec<UnreadFolder>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IntegrationAction {
+    ActivateWindow(String),
     OpenFeedLizard,
     OpenUnread,
     OpenFolder(i64),
@@ -88,6 +89,13 @@ struct IntegrationInterface {
 impl IntegrationInterface {
     fn get_unread_state(&self) -> fdo::Result<String> {
         state_json(&self.database_path).map_err(|error| fdo::Error::Failed(error.to_string()))
+    }
+
+    fn activate_window(&self, token: String) -> fdo::Result<()> {
+        if token.is_empty() || token.len() > 4096 {
+            return Err(fdo::Error::InvalidArgs("Invalid activation token".into()));
+        }
+        self.send(IntegrationAction::ActivateWindow(token))
     }
 
     fn open_feed_lizard(&self) -> fdo::Result<()> {
@@ -306,6 +314,22 @@ mod tests {
                 .unwrap();
             reader.call::<_, _, ()>("OpenUnread", &()).await.unwrap();
             assert_eq!(received.recv().await, Some(IntegrationAction::OpenUnread));
+            for invalid in [String::new(), "x".repeat(4097)] {
+                assert!(
+                    reader
+                        .call::<_, _, ()>("ActivateWindow", &(invalid,))
+                        .await
+                        .is_err()
+                );
+            }
+            reader
+                .call::<_, _, ()>("ActivateWindow", &("test-token",))
+                .await
+                .unwrap();
+            assert_eq!(
+                received.recv().await,
+                Some(IntegrationAction::ActivateWindow("test-token".into()))
+            );
 
             // The initial read failed. Creating the library without sending
             // another notification must still deliver the pending update.

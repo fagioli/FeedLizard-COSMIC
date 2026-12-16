@@ -10,4 +10,5 @@ Categories=Utility;X-COSMIC;
 Keywords=COSMIC;Applet;Feeds;RSS;Atom;Unread;
 NoDisplay=true
 X-CosmicApplet=true
+X-HostWaylandDisplay=true
 X-CosmicHoverPopup=Auto

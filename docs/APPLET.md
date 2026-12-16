@@ -16,6 +16,12 @@ the total and up to five folders with the most unread articles. Articles
 outside those folders still count toward the total. Refresh requests go to
 the reader, which handles network access and reports any feed errors.
 
+When the reader is minimized, **Open FeedLizard**, **Unread** and folder
+clicks ask COSMIC to bring it back. **Refresh** leaves it in the background.
+This requires the RC2 reader, applet and applet desktop entry or later. If you
+upgraded while the applet was running, sign out and back in or remove and
+re-add the applet in COSMIC Settings.
+
 **Beta 3 and later** include the applet in the Debian package. Opening a
 folder directly requires a Beta 3 or newer reader. With a separately installed
 applet, Beta 2 supports counts, opening Unread and refreshing feeds.

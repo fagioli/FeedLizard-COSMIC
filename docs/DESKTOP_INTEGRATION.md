@@ -60,11 +60,19 @@ gdbus call --session \
 | `OpenFeedLizard()` | Method | Requests that the app present its window |
 | `OpenUnread()` | Method | Opens the Unread view |
 | `OpenFolder(int64)` | Method | Presents the reader and selects the specified folder |
+| `ActivateWindow(string)` | Method | Forwards a one-use desktop activation token to the reader |
 | `Refresh()` | Method | Requests a feed refresh |
 
 Action methods return an empty reply when the service accepts the request.
 A successful reply to `Refresh()` means the app received the request.
 Individual feeds can still fail or be unchanged.
+
+On Wayland, after a user opens the reader, Unread or a folder, dismiss the
+popup and send a fresh activation token to the same reader with
+`ActivateWindow`. The compositor decides whether to focus the window.
+Skip this step for background refreshes. Older readers may return
+`org.freedesktop.DBus.Error.UnknownMethod` for activation. The preceding
+navigation request still stands.
 
 `OpenFolder` accepts one positive local folder ID (D-Bus signature `x`).
 It opens the same list as clicking the folder in the sidebar, including

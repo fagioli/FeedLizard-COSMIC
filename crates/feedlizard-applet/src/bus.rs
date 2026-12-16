@@ -13,7 +13,7 @@ use tokio::{
 };
 use zbus::{Connection, Proxy, fdo};
 
-const APP_ID: &str = "io.github.feedlizard.FeedLizard";
+pub const APP_ID: &str = "io.github.feedlizard.FeedLizard";
 const DEADLINE: Duration = Duration::from_secs(5);
 const MAX_JSON: usize = 16 * 1024;
 
@@ -166,6 +166,29 @@ async fn follow(
     }
 }
 
+async fn current_reader(owner: &str) -> zbus::Result<Proxy<'static>> {
+    let connection = Connection::session().await?;
+    // A folder ID belongs to the library that supplied it. Check ownership
+    // and address that exact process, even if a replacement starts mid-call.
+    let bus = fdo::DBusProxy::new(&connection).await?;
+    let current = bus.get_name_owner(SERVICE_NAME.try_into()?).await?;
+    if current.as_str() != owner {
+        return Err(zbus::Error::Failure("Reader changed".into()));
+    }
+    Proxy::new(&connection, current, OBJECT_PATH, INTERFACE_NAME).await
+}
+
+// Activation is optional. A reader that predates this method still navigates.
+pub async fn activate(owner: String, token: String) {
+    let _ = timeout(DEADLINE, async {
+        current_reader(&owner)
+            .await?
+            .call::<_, _, ()>("ActivateWindow", &(token,))
+            .await
+    })
+    .await;
+}
+
 pub async fn invoke(action: Action, owner: Option<String>) -> Result<(), &'static str> {
     let method = match action {
         Action::Launch => return launch().await,
@@ -177,15 +200,7 @@ pub async fn invoke(action: Action, owner: Option<String>) -> Result<(), &'stati
     };
     let owner = owner.ok_or("Open FeedLizard first.")?;
     timeout(DEADLINE, async {
-        let connection = Connection::session().await?;
-        // A folder ID belongs to the library that supplied it. Check ownership
-        // and address that exact process, even if a replacement starts mid-call.
-        let bus = fdo::DBusProxy::new(&connection).await?;
-        let current = bus.get_name_owner(SERVICE_NAME.try_into()?).await?;
-        if current.as_str() != owner {
-            return Err(zbus::Error::Failure("Reader changed".into()));
-        }
-        let reader = Proxy::new(&connection, current, OBJECT_PATH, INTERFACE_NAME).await?;
+        let reader = current_reader(&owner).await?;
         if let Action::Folder(id) = action {
             reader.call::<_, _, ()>(method, &(id,)).await
         } else {
@@ -297,12 +312,16 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
 
-    struct Reader(Sender<i64>);
+    struct Reader(Sender<i64>, Sender<String>);
 
     #[zbus::interface(name = "io.github.feedlizard.FeedLizard.Integration1")]
     impl Reader {
         fn get_unread_state(&self) -> String {
             VALID.into()
+        }
+
+        fn activate_window(&self, token: String) {
+            self.1.try_send(token).unwrap();
         }
 
         fn open_folder(&self, id: i64) {
@@ -343,6 +362,7 @@ mod tests {
         timeout(Duration::from_secs(15), async {
             let (tx, mut rx) = tokio::sync::mpsc::channel(4);
             let (actions, mut folders) = tokio::sync::mpsc::channel(1);
+            let (tokens, mut received) = tokio::sync::mpsc::channel(1);
             let watcher = tokio::spawn(watch(tx));
             assert_eq!(rx.recv().await, Some(Status::Offline));
             let mut previous: Option<Connection> = None;
@@ -350,7 +370,7 @@ mod tests {
                 let reader = Connection::session().await.unwrap();
                 reader
                     .object_server()
-                    .at(OBJECT_PATH, Reader(actions.clone()))
+                    .at(OBJECT_PATH, Reader(actions.clone(), tokens.clone()))
                     .await
                     .unwrap();
                 reader.request_name(SERVICE_NAME).await.unwrap();
@@ -361,8 +381,12 @@ mod tests {
                 );
                 invoke(Action::Folder(2), Some(name.clone())).await.unwrap();
                 assert_eq!(folders.recv().await, Some(2));
+                activate(name.clone(), "activation".into()).await;
+                assert_eq!(received.recv().await.as_deref(), Some("activation"));
                 if let Some(old) = &previous {
                     let stale = old.unique_name().unwrap().to_string();
+                    activate(stale.clone(), "stale".into()).await;
+                    assert!(received.try_recv().is_err());
                     assert!(invoke(Action::Folder(2), Some(stale)).await.is_err());
                     assert!(folders.try_recv().is_err());
                     emit(old, &VALID.replace('8', "7")).await;

@@ -16,7 +16,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 
 # Keep the borrowed Wayland display alive through worker shutdown.
 # See vendor/iced_winit/FEEDLIZARD.md and pop-os/libcosmic#1490.

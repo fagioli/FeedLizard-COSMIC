@@ -12,14 +12,14 @@ the feed excerpt and the full article.
 Your library lives on your computer. There’s no account to create, no advertising
 and no telemetry.
 
-## Install FeedLizard 1.0 RC1
+## Install FeedLizard 1.0 RC2
 
 **Upgrading or building from source?** Quit FeedLizard and
 [back up your library folder](docs/DISTRIBUTION.md#repository-retention-and-rollback)
-before the first launch. RC1 upgrades the database to
-schema 5. Beta 4 and earlier need the original backup to reopen your library.
+before the first launch. RC2 uses the same database format as RC1 (schema 5).
+Beta 4 and earlier need the original backup to reopen your library.
 
-[Download RC1 from GitHub Releases](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.0.0-rc.1).
+[Download RC2 from GitHub Releases](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.0.0-rc.2).
 Choose one package for your computer. For most desktops, start with the Flatpak.
 
 | Processor | Flatpak | Debian 13 or Ubuntu 26.04 |
@@ -28,6 +28,10 @@ Choose one package for your computer. For most desktops, start with the Flatpak.
 | ARM, 64-bit | `aarch64.flatpak` | `arm64.deb` |
 
 The [installation guide](docs/DISTRIBUTION.md) covers verification and setup.
+If you run COSMIC in a virtual machine, [check for a compositor update](docs/DISTRIBUTION.md#cosmic-in-a-virtual-machine)
+before minimizing windows. Older builds can restart the desktop on systems
+using software rendering.
+
 Please [report bugs](https://github.com/fagioli/FeedLizard-COSMIC/issues) with
 your distribution, desktop, package and steps to reproduce the problem.
 

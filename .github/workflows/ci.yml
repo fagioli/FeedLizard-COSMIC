@@ -47,6 +47,7 @@ jobs:
           png="$PREFIX/share/icons/hicolor/512x512/apps/$id.png"
           desktop-file-validate "$entry"
           grep -Fx 'X-CosmicApplet=true' "$entry"
+          grep -Fx 'X-HostWaylandDisplay=true' "$entry"
           grep -Fx "Icon=$id" "$entry"
           test -s "$svg"
           test -s "$png"

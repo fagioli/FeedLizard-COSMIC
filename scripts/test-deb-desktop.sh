@@ -27,6 +27,7 @@ grep -Fxq "Icon=$app" "/usr/share/applications/$app.desktop"
 grep -Fxq "Icon=${app}Applet" "$entry"
 grep -Fxq "Exec=\"$applet\"" "$entry"
 grep -Fxq 'X-CosmicApplet=true' "$entry"
+grep -Fxq 'X-HostWaylandDisplay=true' "$entry"
 grep -Fxq 'NoDisplay=true' "$entry"
 # Exercise relative filenames forwarded from a second process.
 cd "$scripts/../fixtures/compatibility"

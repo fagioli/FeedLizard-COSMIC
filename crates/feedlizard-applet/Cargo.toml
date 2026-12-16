@@ -10,7 +10,7 @@ publish = false
 feedlizard-integration = { path = "../feedlizard-integration", default-features = false }
 futures-util = "0.3"
 image = { version = "0.25", default-features = false, features = ["png"] }
-libcosmic = { git = "https://github.com/pop-os/libcosmic", default-features = false, features = ["applet", "dbus-config", "a11y"] }
+libcosmic = { git = "https://github.com/pop-os/libcosmic", default-features = false, features = ["applet-token", "dbus-config", "a11y"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time", "process"] }
 # The panel closes its stderr pipe and Wayland socket together. Use the

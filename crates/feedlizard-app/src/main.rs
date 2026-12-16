@@ -298,6 +298,9 @@ impl cosmic::Application for FeedLizard {
                 return match event {
                     Response::Launch(launch) => self.launch(launch),
                     Response::Desktop(action) => match action {
+                        IntegrationAction::ActivateWindow(token) => {
+                            Task::done(Action::Cosmic(app::Action::Activate(token)))
+                        }
                         IntegrationAction::OpenFeedLizard => self.launch(Launch::Activate),
                         IntegrationAction::OpenUnread => self.launch(Launch::Unread),
                         IntegrationAction::OpenFolder(id) => {

@@ -5,6 +5,10 @@ mod view;
 
 use bus::{Action, Status};
 use cosmic::app::{Core, Task};
+use cosmic::applet::token::subscription::{
+    TokenRequest, TokenUpdate, activation_token_subscription,
+};
+use cosmic::cctk::sctk::reexports::calloop::channel::Sender;
 use cosmic::iced::{self, widget::image::Handle, window::Id};
 use cosmic::surface::action::destroy_popup;
 use cosmic::{Action::App, Element};
@@ -20,6 +24,8 @@ struct Applet {
     status: Status,
     popup: Option<Id>,
     pending: Option<Action>,
+    tokens: Option<Sender<TokenRequest>>,
+    activation: Option<(Id, String)>,
     notice: Option<Notice>,
 }
 
@@ -32,8 +38,10 @@ enum Notice {
 #[derive(Clone, Debug)]
 enum Message {
     Status(Status),
+    Token(TokenUpdate),
     Surface(cosmic::surface::Action<Message>),
     Closed(Id),
+    RequestActivation(Id),
     Invoke(Action, Option<String>),
     Finished(Id, Action, Option<String>, Result<(), &'static str>),
     ClearNotice(Id),
@@ -73,6 +81,8 @@ impl cosmic::Application for Applet {
             status: Status::Offline,
             popup: None,
             pending: None,
+            tokens: None,
+            activation: None,
             notice: None,
         };
         (
@@ -86,6 +96,10 @@ impl cosmic::Application for Applet {
         )
     }
 
+    fn subscription(&self) -> iced::Subscription<Message> {
+        activation_token_subscription(0u8).map(Message::Token)
+    }
+
     fn on_close_requested(&self, id: Id) -> Option<Message> {
         Some(Message::Closed(id))
     }
@@ -96,6 +110,52 @@ impl cosmic::Application for Applet {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::Token(TokenUpdate::Init(tx)) => self.tokens = Some(tx),
+            Message::Token(TokenUpdate::Finished) => {
+                self.tokens = None;
+                self.activation = None;
+            }
+            Message::Closed(id) => {
+                if self.popup == Some(id) {
+                    self.popup = None;
+                    self.notice = None;
+                }
+                // The panel releases its host keyboard grab a little after
+                // the embedded popup closes. Earlier activation restores the
+                // window but leaves keyboard shortcuts with the panel.
+                if self
+                    .activation
+                    .as_ref()
+                    .is_some_and(|(pending, _)| *pending == id)
+                {
+                    return Task::perform(
+                        async { tokio::time::sleep(Duration::from_millis(150)).await },
+                        move |()| App(Message::RequestActivation(id)),
+                    );
+                }
+            }
+            Message::RequestActivation(id) => {
+                if let Some((pending, owner)) = &self.activation
+                    && *pending == id
+                    && self.popup.is_none()
+                    && self.status.owner() == Some(owner)
+                    && let Some(sender) = &self.tokens
+                {
+                    let _ = sender.send(TokenRequest {
+                        app_id: bus::APP_ID.into(),
+                        exec: id.to_string(),
+                    });
+                }
+            }
+            Message::Token(TokenUpdate::ActivationToken { token, exec }) => {
+                if let Some((_, owner)) = self.activation.take_if(|(id, _)| exec == id.to_string())
+                    && let Some(token) = token
+                    && self.popup.is_none()
+                    && self.status.owner() == Some(&owner)
+                {
+                    return Task::perform(bus::activate(owner, token), |()| cosmic::Action::None);
+                }
+            }
             Message::Status(status) => {
                 if self.status.owner() != status.owner()
                     || matches!(self.notice, Some(Notice::Error(_)))
@@ -112,10 +172,6 @@ impl cosmic::Application for Applet {
             }
             Message::Surface(action) => {
                 return cosmic::task::message(cosmic::Action::Surface(action));
-            }
-            Message::Closed(id) if self.popup == Some(id) => {
-                self.popup = None;
-                self.notice = None;
             }
             Message::Invoke(action, owner) => {
                 let Some(id) = self.popup else {
@@ -145,7 +201,10 @@ impl cosmic::Application for Applet {
                             App(Message::ClearNotice(id))
                         });
                     }
-                    Ok(()) => return self.dismiss(),
+                    Ok(()) => {
+                        self.activation = owner.map(|name| (id, name));
+                        return self.dismiss();
+                    }
                     Err(reason) => self.notice = Some(Notice::Error(reason)),
                 }
             }
@@ -177,6 +236,61 @@ mod tests {
     use super::*;
     use cosmic::Application;
     use feedlizard_integration::IntegrationState;
+
+    #[test]
+    fn activation_is_single_use_and_bound_to_the_popup_and_reader() {
+        let (mut applet, _startup) = Applet::init(Core::default(), ());
+        let (tx, rx) = cosmic::cctk::sctk::reexports::calloop::channel::channel();
+        let _ = applet.update(Message::Token(TokenUpdate::Init(tx)));
+        let owner = ":1.7".to_string();
+        applet.status = Status::Live(
+            owner.clone(),
+            IntegrationState {
+                protocol_version: 1,
+                total_unread: 0,
+                folders: vec![],
+            },
+        );
+        let response = |exec| {
+            Message::Token(TokenUpdate::ActivationToken {
+                token: Some("test-token".into()),
+                exec,
+            })
+        };
+        let id = Id::unique();
+        let request_activation = |applet: &mut Applet, id| {
+            applet.popup = Some(id);
+            let _ = applet.update(Message::Finished(
+                id,
+                Action::Open,
+                Some(owner.clone()),
+                Ok(()),
+            ));
+            assert!(rx.try_recv().is_err());
+            assert!(applet.update(Message::Closed(id)).units() > 0);
+            let _ = applet.update(Message::RequestActivation(id));
+        };
+        request_activation(&mut applet, id);
+        let request = rx.try_recv().unwrap();
+        assert_eq!(request.app_id, bus::APP_ID);
+        assert_eq!(applet.update(response("unrelated".into())).units(), 0);
+        assert!(applet.update(response(request.exec.clone())).units() > 0);
+        assert_eq!(applet.update(response(request.exec)).units(), 0);
+
+        request_activation(&mut applet, Id::unique());
+        applet.popup = Some(Id::unique());
+        assert_eq!(
+            applet.update(response(rx.try_recv().unwrap().exec)).units(),
+            0
+        );
+        applet.popup = None;
+        request_activation(&mut applet, Id::unique());
+        applet.status = Status::Offline;
+        assert_eq!(
+            applet.update(response(rx.try_recv().unwrap().exec)).units(),
+            0
+        );
+    }
 
     #[test]
     fn panel_remeasures_on_badge_changes_without_pointer_input() {
