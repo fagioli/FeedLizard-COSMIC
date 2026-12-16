@@ -19,6 +19,10 @@ for file in "$applet" "$entry" \
     test -s "$file"
     test "$(dpkg-query -S "$file")" = "feedlizard: $file"
 done
+for id in "$app" "${app}Applet"; do
+    cmp "$scripts/../data/$app.svg" "$icons/scalable/apps/$id.svg"
+    cmp "$scripts/../data/$app.png" "$icons/512x512/apps/$id.png"
+done
 grep -Fxq "Icon=$app" "/usr/share/applications/$app.desktop"
 grep -Fxq "Icon=${app}Applet" "$entry"
 grep -Fxq "Exec=\"$applet\"" "$entry"

@@ -15,6 +15,8 @@ pub const DEFAULT_RELAYS: &[&str] = &[
     "wss://relay.damus.io",
     "wss://nos.lol",
     "wss://relay.primal.net",
+    "wss://relay.nostr.net",
+    "wss://relay.snort.social",
 ];
 
 #[derive(Debug)]
@@ -126,6 +128,13 @@ async fn handle(
     pending_restore: &mut Option<String>,
     command: Command,
 ) -> Result<Event, String> {
+    // A confirmation is valid only immediately after a successful preview.
+    if !matches!(command, Command::ConfirmRestore) {
+        *pending_restore = None;
+    }
+    if !matches!(command, Command::PreviewRestore(_)) {
+        history.clear();
+    }
     match command {
         Command::Status => {
             let store = SecureKeyStore::open()
@@ -161,7 +170,7 @@ async fn handle(
             let library = Library::open(database_path).map_err(|error| error.to_string())?;
             let now = unix_now();
             let opml = library
-                .export_opml_now()
+                .subscription_backup()
                 .map_err(|error| error.to_string())?;
             let event =
                 create_backup_event(&nsec, &opml, now).map_err(|error| error.to_string())?;
@@ -181,10 +190,11 @@ async fn handle(
                 .map_err(|error| error.to_string())?;
             let nsec = store.load().await.map_err(|error| error.to_string())?;
             let client = RelayClient::new(default_relays()).map_err(|error| error.to_string())?;
-            let backups = client
-                .fetch_history(&nsec)
-                .await
-                .map_err(|error| error.to_string())?;
+            let backups = match client.fetch_history(&nsec).await {
+                Ok(backups) => backups,
+                Err(feedlizard_nostr_backup::BackupError::NotFound) => Vec::new(),
+                Err(error) => return Err(error.to_string()),
+            };
             let summaries = backups
                 .iter()
                 .map(|backup| SnapshotSummary {
@@ -198,14 +208,13 @@ async fn handle(
                 .into_iter()
                 .map(|backup| (backup.event_id.clone(), backup))
                 .collect();
-            *pending_restore = None;
             Ok(Event::RestoreHistory(summaries))
         }
         Command::PreviewRestore(event_id) => {
             let backup = history
                 .get(&event_id)
                 .ok_or_else(|| "The selected backup is no longer available".to_owned())?;
-            let parsed = opml::import(&backup.opml).map_err(|error| error.to_string())?;
+            let parsed = opml::import_snapshot(&backup.opml).map_err(|error| error.to_string())?;
             let library = Library::open(database_path).map_err(|error| error.to_string())?;
             let existing = library
                 .list_feeds()
@@ -222,7 +231,7 @@ async fn handle(
             *pending_restore = Some(backup.opml.clone());
             Ok(Event::RestorePreview {
                 created_at: backup.created_at,
-                subscriptions: backup.feed_count,
+                subscriptions: parsed.feeds.len(),
                 folders: backup.folder_count,
                 feeds_to_add,
                 feeds_already_present,
@@ -234,7 +243,7 @@ async fn handle(
                 .ok_or_else(|| "No validated restore is pending".to_owned())?;
             let mut library = Library::open(database_path).map_err(|error| error.to_string())?;
             let stats = library
-                .import_opml(&opml, unix_now())
+                .restore_opml(&opml, unix_now())
                 .map_err(|error| error.to_string())?;
             Ok(Event::RestoreComplete {
                 added: stats.feeds_added,
@@ -246,8 +255,6 @@ async fn handle(
                 .await
                 .map_err(|error| error.to_string())?;
             store.remove().await.map_err(|error| error.to_string())?;
-            history.clear();
-            *pending_restore = None;
             Ok(Event::KeyRemoved)
         }
     }
@@ -265,4 +272,85 @@ fn unix_now() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64
+}
+
+#[test]
+fn backup_and_restore_keep_five_distinct_secure_relays() {
+    let urls = default_relays();
+    let unique: std::collections::HashSet<_> = urls
+        .iter()
+        .map(|url| {
+            let parsed = url::Url::parse(url).unwrap();
+            assert_eq!(parsed.scheme(), "wss");
+            parsed.host_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(unique.len(), urls.len());
+    assert!((5..=feedlizard_nostr_backup::MAX_CONFIGURED_RELAYS).contains(&unique.len()));
+    for original in ["relay.damus.io", "nos.lol", "relay.primal.net"] {
+        assert!(unique.contains(original));
+    }
+}
+
+#[tokio::test]
+async fn restore_preview_counts_unique_additions_and_keeps_local_changes() {
+    let dir = std::env::temp_dir().join(format!(
+        "feedlizard-restore-{}-{}",
+        std::process::id(),
+        unix_now()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("test.db");
+    let mut local = Library::open(&path).unwrap();
+    local.import_opml("<opml><body><outline text='My folder'><outline text='Local' xmlUrl='https://local.example/feed/'/></outline></body></opml>", 1).unwrap();
+    let opml = "<opml><body><outline text='Old folder'><outline text='Old' xmlUrl='https://local.example/feed'/></outline><outline text='New' xmlUrl='https://new.example/feed'/><outline text='Copy' xmlUrl='https://new.example/feed/'/></body></opml>";
+    let snapshot = BackupSnapshot {
+        event_id: "test".into(),
+        created_at: 1,
+        opml: opml.into(),
+        feed_count: 3,
+        folder_count: 1,
+        source_relays: vec![],
+    };
+    let mut history = HashMap::from([(snapshot.event_id.clone(), snapshot)]);
+    let mut pending = None;
+    let preview = handle(
+        &path,
+        &mut history,
+        &mut pending,
+        Command::PreviewRestore("test".into()),
+    )
+    .await
+    .unwrap();
+    let result = handle(&path, &mut history, &mut pending, Command::ConfirmRestore)
+        .await
+        .unwrap();
+    let saved = local.feed(&feed_id("https://local.example/feed")).unwrap();
+    let folders = local.list_folders().unwrap();
+    drop(local);
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(
+        matches!(
+            preview,
+            Event::RestorePreview {
+                feeds_to_add: 1,
+                feeds_already_present: 1,
+                ..
+            }
+        ),
+        "{preview:?}"
+    );
+    assert!(
+        matches!(
+            result,
+            Event::RestoreComplete {
+                added: 1,
+                duplicates: 1
+            }
+        ),
+        "{result:?}"
+    );
+    assert_eq!(saved.fetch_url, "https://local.example/feed/");
+    assert_eq!(folders.len(), 1);
+    assert_eq!(saved.folder_id, Some(folders[0].id));
 }

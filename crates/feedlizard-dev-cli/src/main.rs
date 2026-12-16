@@ -90,7 +90,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         "opml-export" if arguments.len() == 3 => {
             let library = Library::open(&arguments[1])?;
-            fs::write(&arguments[2], library.export_opml_now()?)?;
+            library.export_backup(&arguments[2])?;
             println!("exported={}", arguments[2]);
         }
         "benchmark" if arguments.len() == 3 => {

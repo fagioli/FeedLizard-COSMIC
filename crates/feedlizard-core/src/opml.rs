@@ -43,7 +43,7 @@ pub fn import(input: &str) -> Result<OpmlLibrary, CoreError> {
         .children()
         .filter(|n| n.is_element() && n.tag_name().name().eq_ignore_ascii_case("outline"))
     {
-        walk(outline, &[], &mut library)?;
+        walk(outline, &[], 0, &mut library)?;
     }
     if library.feeds.is_empty() && library.failures.is_empty() {
         return Err(CoreError::Opml("no subscriptions".into()));
@@ -51,12 +51,28 @@ pub fn import(input: &str) -> Result<OpmlLibrary, CoreError> {
     Ok(library)
 }
 
+/// A snapshot may list a subscription in several folders. The library stores
+/// one row per normalized URL, so use the first occurrence consistently.
+pub fn import_snapshot(input: &str) -> Result<OpmlLibrary, CoreError> {
+    let mut library = import(input)?;
+    let mut seen = std::collections::HashSet::new();
+    library
+        .feeds
+        .retain(|feed| seen.insert(crate::identity::normalize_url(&feed.feed_url)));
+    if library.feeds.is_empty() {
+        return Err(CoreError::Opml("no usable subscriptions".into()));
+    }
+    Ok(library)
+}
+
 fn walk(
     node: Node<'_, '_>,
     folders: &[String],
+    depth: usize,
     library: &mut OpmlLibrary,
 ) -> Result<(), CoreError> {
-    if folders.len() > MAX_FOLDER_DEPTH {
+    // Count unnamed outline wrappers too, even though they do not create folders.
+    if depth > MAX_FOLDER_DEPTH {
         return Err(CoreError::InputLimitExceeded("OPML folder depth"));
     }
     if library.feeds.len() >= MAX_OPML_FEEDS {
@@ -134,7 +150,7 @@ fn walk(
         .children()
         .filter(|n| n.is_element() && n.tag_name().name().eq_ignore_ascii_case("outline"))
     {
-        walk(child, &next, library)?;
+        walk(child, &next, depth + 1, library)?;
     }
     Ok(())
 }
@@ -177,12 +193,17 @@ impl FolderNode {
                 FeedFormat::Atom => "atom",
                 FeedFormat::Json => "json",
             };
+            // OPML requires text. Only repeat the title if it differs from
+            // the user's label so large backups still fit the import limit.
+            let label = feed.custom_title.as_ref().unwrap_or(&feed.title);
             output.push_str(&format!(
-                "{indent}<outline text=\"{}\" title=\"{}\" type=\"{kind}\" xmlUrl=\"{}\"",
-                escape(&feed.title),
-                escape(&feed.title),
+                "{indent}<outline text=\"{}\" type=\"{kind}\" xmlUrl=\"{}\"",
+                escape(label),
                 escape(&feed.feed_url)
             ));
+            if label != &feed.title {
+                output.push_str(&format!(" title=\"{}\"", escape(&feed.title)));
+            }
             if let Some(site) = &feed.site_url {
                 output.push_str(&format!(" htmlUrl=\"{}\"", escape(site)));
             }
@@ -235,4 +256,22 @@ fn escape(value: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unnamed_outlines_count_toward_the_nesting_limit() {
+        let nested = |n: usize| {
+            format!(
+                "<opml><body>{}<outline xmlUrl='https://example.com/rss'/>{}</body></opml>",
+                "<outline>".repeat(n),
+                "</outline>".repeat(n)
+            )
+        };
+        assert!(import(&nested(MAX_FOLDER_DEPTH)).is_ok());
+        assert!(import(&nested(MAX_FOLDER_DEPTH + 1)).is_err());
+    }
 }

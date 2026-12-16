@@ -81,6 +81,14 @@ pub struct FullArticle {
     pub is_starred: bool,
 }
 
+/// Relative scroll offset or, after a page turn, a stable text offset.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ReadingPosition {
+    pub progress: f32,
+    pub paged: bool,
+    pub anchor: Option<u32>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArticleScope<'a> {
     Library,

@@ -22,6 +22,14 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.0.0-rc.1" date="2026-12-15" type="development">
+      <description>
+        <p>Before opening RC1, quit FeedLizard and copy your library folder somewhere safe. Beta 4 and earlier cannot open the upgraded library.</p>
+        <p>Resume a story where you left off in Scroll or Pages. Discover Feeds now includes 324 feeds across 21 topics.</p>
+        <p>Large libraries load unread counts faster. Pending changes finish saving when you quit, and failed OPML exports preserve the previous backup.</p>
+        <p>Manual encrypted Nostr backups now use five relays and show how many confirmed receipt.</p>
+      </description>
+    </release>
     <release version="1.0.0-beta.4" date="2026-12-12" type="development">
       <description>
         <p>Before upgrading, quit FeedLizard and back up your library folder. Beta 4 upgrades the library on first launch. Earlier versions cannot open it after the upgrade.</p>

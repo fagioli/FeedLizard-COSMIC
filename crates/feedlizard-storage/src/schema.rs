@@ -2,7 +2,7 @@ use crate::error::StorageError;
 use rusqlite::Connection;
 use std::time::Duration;
 
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE folders (
@@ -120,6 +120,20 @@ INSERT INTO folder_sequence(singleton, last_id)
 SELECT 1, COALESCE(MAX(id), 0) FROM folders WHERE id > 0;
 "#;
 
+// The count query groups only unread rows. Keep its index small for
+// long-lived libraries with a large read archive.
+const MIGRATION_5: &str = r#"
+CREATE INDEX articles_unread_feed_idx ON articles(feed_stable_id) WHERE is_read=0;
+CREATE TABLE reading_positions (
+    article_id TEXT NOT NULL REFERENCES articles(stable_id) ON DELETE CASCADE,
+    full_text INTEGER NOT NULL CHECK(full_text IN (0, 1)),
+    progress REAL NOT NULL CHECK(progress BETWEEN 0 AND 1),
+    paged INTEGER NOT NULL CHECK(paged IN (0, 1)),
+    anchor INTEGER CHECK(anchor >= 0),
+    PRIMARY KEY(article_id, full_text)
+) WITHOUT ROWID;
+"#;
+
 pub(crate) fn configure(connection: &Connection) -> Result<(), StorageError> {
     connection
         .busy_timeout(Duration::from_secs(5))
@@ -158,26 +172,16 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<(), StorageError> {
     if version > SCHEMA_VERSION {
         return Err(StorageError::UnsupportedSchema(version));
     }
-    if version == 0 {
-        apply_migration(connection, 1, MIGRATION_1)?;
-    }
-    let version: i64 = connection
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(|error| StorageError::Migration(error.to_string()))?;
-    if version == 1 {
-        apply_migration(connection, 2, MIGRATION_2)?;
-    }
-    let version: i64 = connection
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(|error| StorageError::Migration(error.to_string()))?;
-    if version == 2 {
-        apply_migration(connection, 3, MIGRATION_3)?;
-    }
-    let version: i64 = connection
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(|error| StorageError::Migration(error.to_string()))?;
-    if version == 3 {
-        apply_migration(connection, 4, MIGRATION_4)?;
+    for (target, sql) in [
+        (1, MIGRATION_1),
+        (2, MIGRATION_2),
+        (3, MIGRATION_3),
+        (4, MIGRATION_4),
+        (5, MIGRATION_5),
+    ] {
+        if version < target {
+            apply_migration(connection, target, sql)?;
+        }
     }
     Ok(())
 }
@@ -247,6 +251,52 @@ mod tests {
             )
             .unwrap();
         assert_eq!((version, columns), (SCHEMA_VERSION, 5));
+    }
+
+    #[test]
+    fn version_five_upgrades_an_existing_library_and_cleans_up_positions() {
+        let mut c = Connection::open_in_memory().unwrap();
+        configure(&c).unwrap();
+        for (version, sql) in [
+            (1, MIGRATION_1),
+            (2, MIGRATION_2),
+            (3, MIGRATION_3),
+            (4, MIGRATION_4),
+        ] {
+            apply_migration(&mut c, version, sql).unwrap();
+        }
+        c.execute_batch("INSERT INTO feeds(stable_id,normalized_url,fetch_url,display_name,publisher_name,format,created_at,modified_at)
+             VALUES ('a','https://a.test/feed','https://a.test/feed','A','A','rss',10,10);
+             INSERT INTO articles(stable_id,feed_stable_id,title,inserted_at,is_read,is_starred,retention_at,modified_at)
+             VALUES ('saved','a','Story',10,0,1,10,10);").unwrap();
+        migrate(&mut c).unwrap();
+        let mut library = crate::Library { connection: c };
+        assert_eq!(
+            library.unread_counts_by_feed().unwrap(),
+            vec![("a".into(), 1)]
+        );
+        assert!(library.full_article("saved").unwrap().is_starred);
+        assert_eq!(library.reading_position("saved", false).unwrap(), None);
+        let feed = crate::ReadingPosition {
+            progress: 0.2,
+            ..Default::default()
+        };
+        let full = crate::ReadingPosition {
+            progress: 0.4,
+            paged: true,
+            anchor: Some(412),
+        };
+        library.save_reading_position("saved", false, feed).unwrap();
+        library.save_reading_position("saved", true, full).unwrap();
+        assert_eq!(
+            library.reading_position("saved", false).unwrap(),
+            Some(feed)
+        );
+        assert_eq!(library.reading_position("saved", true).unwrap(), Some(full));
+        library.remove_subscription("a").unwrap();
+        library.save_reading_position("saved", false, feed).unwrap();
+        assert_eq!(library.reading_position("saved", false).unwrap(), None);
+        assert_eq!(library.reading_position("saved", true).unwrap(), None);
     }
 
     #[test]

@@ -570,15 +570,20 @@ impl FeedLizard {
     pub fn shortcut(&mut self, key: Shortcut) -> Job {
         use Shortcut as S;
         if let S::Tab(back) = key {
-            return if back {
+            let focus = if back {
                 iced::widget::operation::focus_previous()
             } else {
                 iced::widget::operation::focus_next()
             };
+            return if self.dialogs.is_open() {
+                focus.chain(reveal::dialog_focus())
+            } else {
+                focus
+            };
         }
         if self.dialogs.is_open() {
             return if key == S::Escape {
-                self.update(Message::Dialog(Dialog::Close))
+                self.update(Message::Dialog(self.dialogs.escape()))
             } else {
                 Task::none()
             };
@@ -645,9 +650,9 @@ impl FeedLizard {
                 if !reader_focused && let Some(index) = self.library.selected_index() {
                     let item = &self.library.items[index];
                     if key == S::Star {
-                        Message::SetStar(item.stable_id.clone(), !item.is_starred)
+                        Message::ToggleStar(item.stable_id.clone())
                     } else {
-                        Message::SetRead(item.stable_id.clone(), item.is_unread)
+                        Message::ToggleRead(item.stable_id.clone())
                     }
                 } else {
                     Message::Read(if key == S::Star {

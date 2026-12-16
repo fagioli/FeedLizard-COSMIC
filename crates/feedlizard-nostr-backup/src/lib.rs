@@ -39,7 +39,9 @@ pub enum BackupError {
     Nostr(String),
     #[error("no valid FeedLizard backup was found")]
     NotFound,
-    #[error("no relay accepted the backup")]
+    #[error("Couldn’t check all relays. Check your connection and try again.")]
+    IncompleteSearch,
+    #[error("No relay confirmed the backup. Please try again.")]
     PublishFailed,
 }
 
@@ -119,6 +121,20 @@ pub fn validate_key(nsec: &str) -> Result<KeyIdentity, BackupError> {
 
 pub fn create_backup_event(nsec: &str, opml: &str, created_at: i64) -> Result<Event, BackupError> {
     let keys = parse_keys(nsec)?;
+    if created_at < 0 {
+        return Err(BackupError::InvalidBackup("negative timestamp".into()));
+    }
+    if opml.len() > MAX_OPML_BYTES {
+        return Err(BackupError::SizeLimit);
+    }
+    // Never report success for an export this reader cannot restore.
+    let library = feedlizard_core::opml::import_snapshot(opml)
+        .map_err(|error| BackupError::InvalidBackup(error.to_string()))?;
+    if !library.failures.is_empty() {
+        return Err(BackupError::InvalidBackup(
+            "invalid subscription in export".into(),
+        ));
+    }
     let plaintext = encode_envelope(opml, created_at)?;
     let encrypted = nip44::encrypt(
         keys.secret_key(),
@@ -129,13 +145,18 @@ pub fn create_backup_event(nsec: &str, opml: &str, created_at: i64) -> Result<Ev
     .map_err(|error| BackupError::Nostr(error.to_string()))?;
     EventBuilder::new(Kind::from_u16(EVENT_KIND), encrypted)
         .tag(Tag::identifier(EVENT_IDENTIFIER))
-        .custom_created_at(Timestamp::from_secs(created_at.max(0) as u64))
+        .custom_created_at(Timestamp::from_secs(created_at as u64))
         .finalize(&keys)
         .map_err(|error| BackupError::Nostr(error.to_string()))
 }
 
 pub fn decrypt_backup_event(nsec: &str, event: &Event) -> Result<BackupPreview, BackupError> {
     let keys = parse_keys(nsec)?;
+    verify_backup_event(&keys, event)?;
+    decrypt_verified(&keys, event)
+}
+
+fn verify_backup_event(keys: &Keys, event: &Event) -> Result<(), BackupError> {
     if event.content.len() > MAX_EVENT_CONTENT_BYTES {
         return Err(BackupError::SizeLimit);
     }
@@ -150,7 +171,8 @@ pub fn decrypt_backup_event(nsec: &str, event: &Event) -> Result<BackupPreview, 
     if event.kind != Kind::from_u16(EVENT_KIND)
         || event.tags.len() != 1
         || !event.tags.iter().any(|tag| {
-            tag.as_slice().first().map(|value| value.as_str()) == Some("d")
+            tag.as_slice().len() == 2
+                && tag.as_slice().first().map(|value| value.as_str()) == Some("d")
                 && tag.as_slice().get(1).map(|value| value.as_str()) == Some(EVENT_IDENTIFIER)
         })
     {
@@ -158,6 +180,10 @@ pub fn decrypt_backup_event(nsec: &str, event: &Event) -> Result<BackupPreview, 
             "event is not a FeedLizard subscription backup".into(),
         ));
     }
+    Ok(())
+}
+
+fn decrypt_verified(keys: &Keys, event: &Event) -> Result<BackupPreview, BackupError> {
     let plaintext = nip44::decrypt(keys.secret_key(), &keys.public_key(), &event.content)
         .map_err(|_| BackupError::InvalidBackup("decryption failed".into()))?;
     let preview = decode_envelope(&plaintext)?;
@@ -187,12 +213,17 @@ pub fn validated_history(
     nsec: &str,
     relay_events: impl IntoIterator<Item = RelayEvent>,
 ) -> Result<Vec<BackupSnapshot>, BackupError> {
+    let keys = parse_keys(nsec)?;
     let mut grouped: HashMap<String, (Event, BTreeSet<String>)> = HashMap::new();
     for candidate in relay_events.into_iter().take(MAX_RELAY_EVENTS) {
-        let id = candidate.event.id.to_hex();
+        // A broken copy can still claim the same ID as a good one. Verify it
+        // before assigning relay credit or letting it occupy a history slot.
+        if verify_backup_event(&keys, &candidate.event).is_err() {
+            continue;
+        }
         let entry = grouped
-            .entry(id)
-            .or_insert_with(|| (candidate.event.clone(), BTreeSet::new()));
+            .entry(candidate.event.id.to_hex())
+            .or_insert_with(|| (candidate.event, BTreeSet::new()));
         entry.1.insert(candidate.relay);
     }
     let mut candidates = grouped.into_values().collect::<Vec<_>>();
@@ -206,7 +237,7 @@ pub fn validated_history(
         .into_iter()
         .take(MAX_HISTORY_CANDIDATES)
         .filter_map(|(event, relays)| {
-            let preview = decrypt_backup_event(nsec, &event).ok()?;
+            let preview = decrypt_verified(&keys, &event).ok()?;
             Some(BackupSnapshot {
                 event_id: event.id.to_hex(),
                 created_at: preview.created_at,
@@ -328,18 +359,26 @@ impl RelayClient {
 
     pub async fn publish(&self, event: &Event) -> Result<PublishResult, BackupError> {
         let client = self.connected().await?;
-        let output = tokio::time::timeout(self.timeout, client.send_event(event))
+        // A stalled peer must not erase acknowledgements from faster relays.
+        let results = join_all(client.relays().await.into_values().map(|relay| async move {
+            tokio::time::timeout(self.timeout, async {
+                relay.wait_for_connection(self.timeout).await;
+                relay.status().is_connected()
+                    && relay.send_event(event).wait_for_ok(true).await.is_ok()
+            })
             .await
-            .map_err(|_| BackupError::Nostr("relay publication timed out".into()))?
-            .map_err(|error| BackupError::Nostr(error.to_string()))?;
+            .unwrap_or(false)
+        }))
+        .await;
         client.disconnect().await;
-        if output.success.is_empty() {
+        let successful_relays = results.iter().filter(|&&ok| ok).count();
+        if successful_relays == 0 {
             return Err(BackupError::PublishFailed);
         }
         Ok(PublishResult {
-            event_id: output.id().to_hex(),
-            successful_relays: output.success.len(),
-            failed_relays: output.failed.len(),
+            event_id: event.id.to_hex(),
+            successful_relays,
+            failed_relays: results.len() - successful_relays,
         })
     }
 
@@ -351,36 +390,41 @@ impl RelayClient {
             .identifier(EVENT_IDENTIFIER)
             .limit(MAX_HISTORY_CANDIDATES);
         let client = self.connected().await?;
-        let results = join_all(self.relays.iter().map(|relay_url| {
-            let client = &client;
+        let results = join_all(client.relays().await.into_iter().map(|(url, relay)| {
             let filter = filter.clone();
             async move {
-                let relay = client
-                    .relay(relay_url)
-                    .await
-                    .map_err(|error| BackupError::Nostr(error.to_string()))?
-                    .ok_or_else(|| BackupError::Nostr("configured relay is unavailable".into()))?;
-                let events = relay
-                    .fetch_events(filter)
-                    .timeout(self.timeout)
-                    .await
-                    .map_err(|error| BackupError::Nostr(error.to_string()))?;
-                Ok::<_, BackupError>((relay_url.clone(), events))
+                let events = tokio::time::timeout(self.timeout, async {
+                    relay.wait_for_connection(self.timeout).await;
+                    if !relay.status().is_connected() {
+                        return None;
+                    }
+                    relay
+                        .fetch_events(filter)
+                        .max_events(MAX_HISTORY_CANDIDATES)
+                        .await
+                        .ok()
+                })
+                .await
+                .ok()
+                .flatten()?;
+                Some((url.to_string(), events))
             }
         }))
         .await;
         client.disconnect().await;
-        let relay_events =
-            results
-                .into_iter()
-                .filter_map(Result::ok)
-                .flat_map(|(relay, events)| {
-                    events.into_iter().map(move |event| RelayEvent {
-                        relay: relay.clone(),
-                        event,
-                    })
-                });
-        validated_history(nsec, relay_events)
+        let incomplete = results.is_empty() || results.iter().any(Option::is_none);
+        let relay_events = results.into_iter().flatten().flat_map(|(relay, events)| {
+            events.into_iter().map(move |event| RelayEvent {
+                relay: relay.clone(),
+                event,
+            })
+        });
+        match validated_history(nsec, relay_events) {
+            // A valid result from one relay is enough. An incomplete search
+            // with no matches cannot establish that the user has no backups.
+            Err(BackupError::NotFound) if incomplete => Err(BackupError::IncompleteSearch),
+            result => result,
+        }
     }
 }
 
@@ -460,7 +504,7 @@ fn decode_envelope(input: &str) -> Result<BackupPreview, BackupError> {
     }
     let opml = String::from_utf8(bytes)
         .map_err(|_| BackupError::InvalidBackup("OPML is not UTF-8".into()))?;
-    let library = feedlizard_core::opml::import(&opml)
+    let library = feedlizard_core::opml::import_snapshot(&opml)
         .map_err(|error| BackupError::InvalidBackup(format!("invalid OPML: {error}")))?;
     let mut folder_paths = HashSet::new();
     for feed in &library.feeds {
@@ -481,7 +525,7 @@ mod tests {
     use super::*;
     use serde::Deserialize;
 
-    const OPML: &str = r#"<?xml version="1.0"?><opml version="2.0"><head><title>FeedLizard</title></head><body><outline text="News"><outline type="rss" text="Example" xmlUrl="https://example.com/feed"/></outline></body></opml>"#;
+    pub(super) const OPML: &str = r#"<?xml version="1.0"?><opml version="2.0"><head><title>FeedLizard</title></head><body><outline text="News"><outline type="rss" text="Example" xmlUrl="https://example.com/feed"/></outline></body></opml>"#;
 
     fn opml(name: &str, url: &str) -> String {
         format!(
@@ -543,6 +587,35 @@ mod tests {
         value["content"] = serde_json::Value::String("corrupt".into());
         let corrupt: Event = serde_json::from_value(value).unwrap();
         assert!(decrypt_backup_event(&key.nsec, &corrupt).is_err());
+    }
+
+    #[test]
+    fn unusable_backups_are_rejected_before_publication() {
+        let key = generate_key().unwrap();
+        for xml in [
+            "<opml><body/></opml>",
+            "<opml><body><outline type='rss' text='Missing URL'/></body></opml>",
+            "malformed",
+        ] {
+            assert!(create_backup_event(&key.nsec, xml, 10).is_err());
+        }
+        assert!(create_backup_event(&key.nsec, OPML, -1).is_err());
+    }
+
+    #[test]
+    fn corrupt_relay_copy_cannot_hide_a_valid_copy_of_the_same_event() {
+        let key = generate_key().unwrap();
+        let good = create_backup_event(&key.nsec, OPML, 5).unwrap();
+        let mut value = serde_json::to_value(&good).unwrap();
+        value["content"] = serde_json::json!("corrupt");
+        let bad: Event = serde_json::from_value(value).unwrap();
+        for events in [
+            [relay("a", bad.clone()), relay("b", good.clone())],
+            [relay("b", good), relay("a", bad)],
+        ] {
+            let history = validated_history(&key.nsec, events).unwrap();
+            assert_eq!(history[0].source_relays, ["b"]);
+        }
     }
 
     #[test]
@@ -747,3 +820,6 @@ mod tests {
         assert_eq!(store.identity().await.unwrap(), None);
     }
 }
+
+#[cfg(test)]
+mod relay_tests;

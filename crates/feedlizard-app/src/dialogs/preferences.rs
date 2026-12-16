@@ -101,7 +101,7 @@ impl Settings {
             .push(w::divider::horizontal::light())
             .push(text::heading("Library"))
             .push(choice("Refresh feeds", &INTERVALS, interval, Msg::Interval))
-            .push(text::caption("FeedLizard keeps articles for 30 days. Starred articles stay in your library."))
+            .push(text::caption("Refreshes add stories from the last 30 days. Older articles already in your library can stay longer."))
             .push(w::divider::horizontal::light())
             .push(text::heading("Subscriptions"))
             .push(text::body("Import feeds and folders from another reader or save a portable copy."))

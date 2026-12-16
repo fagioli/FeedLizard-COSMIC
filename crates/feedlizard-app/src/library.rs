@@ -357,7 +357,12 @@ impl FeedLizard {
                     }
                 }
             }
-            Event::Article(mut article) => {
+            Event::PositionSaved => (),
+            Event::Article {
+                mut article,
+                feed,
+                full,
+            } => {
                 if self.library.opening.as_ref() != Some(&article.stable_id) {
                     return Task::none();
                 }
@@ -369,19 +374,13 @@ impl FeedLizard {
                     });
                     article.is_read = true;
                 }
-                let progress = self.reading.open(*article);
-                if progress.is_none() {
+                if self.reading.open(*article).is_none() {
+                    self.reading.resume(feed, full);
                     self.media.load_article(&self.reading);
                 }
                 self.show_reader = true;
                 self.search_focused = false;
-                return scrollable::snap_to(
-                    "article".into(),
-                    scrollable::RelativeOffset {
-                        x: None,
-                        y: Some(progress.unwrap_or_default()),
-                    },
-                );
+                return self.restore_progress();
             }
             Event::ArticleState(article) => {
                 if let Some(open) = self
@@ -518,7 +517,7 @@ impl FeedLizard {
             } => {
                 if self.reading.extracted(&article_id, Ok(document)) {
                     self.media.load_article(&self.reading);
-                    return top("article");
+                    return self.restore_progress();
                 }
             }
             Event::ArticleExtractionFailed { article_id, error } => {

@@ -169,3 +169,74 @@ fn nostr_restore_is_previewed_and_cancel_never_dispatches_a_merge() {
     assert!(send(&mut dialogs, Msg::Close).is_empty());
     assert!(send(&mut dialogs, Msg::Submit).is_empty());
 }
+
+#[test]
+fn discover_submits_the_whole_directory_except_existing_subscriptions() {
+    let mut dialogs = Dialogs::default();
+    send(&mut dialogs, Msg::Discover);
+    for index in 0..ENTRIES.len() {
+        send(&mut dialogs, Msg::PickFeed(index));
+    }
+    // A subscription restored while the dialog is open uses a legacy alias.
+    let mut library = feedlizard_storage::Library::open(":memory:").unwrap();
+    library.import_opml(r#"<opml><body><outline text="NASA" xmlUrl="https://www.nasa.gov/feed/"/></body></opml>"#, 1).unwrap();
+    let effects = dialogs.update(Msg::Submit, &library.list_feeds().unwrap(), &[]);
+    let [Effect::Network(Network::AddDiscoveredFeeds(selected))] = effects.as_slice() else {
+        panic!("expected a single batch of subscriptions");
+    };
+    let expected: Vec<_> = ENTRIES
+        .iter()
+        .filter(|e| e.id != "nasa")
+        .map(|e| (e.name.to_owned(), e.feed_url.to_owned()))
+        .collect();
+    assert_eq!(selected, &expected);
+}
+
+#[test]
+fn discover_goes_back_without_losing_other_topics() {
+    let mut dialogs = Dialogs::default();
+    send(&mut dialogs, Msg::Discover);
+    let mut expected = Vec::new();
+    for topic in ["Apple", "Books & History"] {
+        let index = ENTRIES.iter().position(|e| e.category == topic).unwrap();
+        send(&mut dialogs, Msg::Topic(Some(topic)));
+        send(&mut dialogs, Msg::Input(ENTRIES[index].name.into()));
+        send(&mut dialogs, Msg::PickFeed(index));
+        expected.push((
+            ENTRIES[index].name.to_owned(),
+            ENTRIES[index].feed_url.to_owned(),
+        ));
+        let back = dialogs.escape();
+        assert!(matches!(back, Msg::Topic(None)));
+        send(&mut dialogs, back);
+        assert!(matches!(dialogs.escape(), Msg::Close));
+    }
+    let effects = send(&mut dialogs, Msg::Submit);
+    assert!(
+        matches!(effects.as_slice(), [Effect::Network(Network::AddDiscoveredFeeds(feeds))] if feeds == &expected)
+    );
+}
+
+#[test]
+fn nostr_receipts_show_confirmed_and_total_relays() {
+    for (successful, failed, summary) in [(5, 0, "5 of 5"), (3, 2, "3 of 5")] {
+        let mut dialogs = Dialogs::default();
+        let effects = dialogs.nostr(NostrEvent::BackupComplete { successful, failed });
+        assert!(matches!(effects.as_slice(), [Effect::Toast(text)] if text.starts_with(summary)));
+    }
+}
+
+#[test]
+fn folder_editor_uses_the_database_character_limit() {
+    let mut dialogs = Dialogs::default();
+    send(&mut dialogs, Msg::NewFolder);
+    send(&mut dialogs, Msg::Input("x".repeat(501)));
+    assert!(send(&mut dialogs, Msg::Submit).is_empty());
+    assert!(dialogs.is_open());
+    let label = "新".repeat(500);
+    send(&mut dialogs, Msg::Input(label.clone()));
+    let effects = send(&mut dialogs, Msg::Submit);
+    assert!(
+        matches!(effects.as_slice(), [Effect::Storage(Storage::CreateFolder(name))] if name == &label)
+    );
+}

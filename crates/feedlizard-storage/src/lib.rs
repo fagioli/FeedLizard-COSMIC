@@ -1,3 +1,4 @@
+mod backup;
 mod error;
 mod models;
 mod schema;
@@ -23,8 +24,17 @@ use std::{
     path::Path,
 };
 
+// Keep the editor and storage validation aligned with SQLite length(TEXT).
+pub const MAX_FOLDER_NAME_CHARS: usize = 500;
+pub const MAX_FEED_NAME_CHARS: usize = 1000;
+
 pub struct Library {
     connection: Connection,
+}
+
+enum DuplicatePolicy {
+    UpdateFromFile,
+    KeepLocal,
 }
 
 enum IngestMode {
@@ -65,7 +75,7 @@ impl Library {
         parent_id: Option<i64>,
         now: i64,
     ) -> Result<FolderRecord, StorageError> {
-        let name = checked_name(name, "folder name")?;
+        let name = checked_name(name, "folder name", MAX_FOLDER_NAME_CHARS)?;
         let transaction = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -76,9 +86,23 @@ impl Library {
     }
 
     pub fn rename_folder(&mut self, id: i64, name: &str, now: i64) -> Result<(), StorageError> {
-        let name = checked_name(name, "folder name")?;
-        let changed = self
+        let name = checked_name(name, "folder name", MAX_FOLDER_NAME_CHARS)?;
+        // SQLite UNIQUE(parent_id, name) permits duplicate roots (NULL parents).
+        // OPML identifies sibling folders by name, so they would merge on restore.
+        let transaction = self
             .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sqlite)?;
+        let duplicate: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM folders f JOIN folders sibling ON sibling.parent_id IS f.parent_id
+             WHERE f.id=?1 AND sibling.id<>f.id AND sibling.name=?2 COLLATE NOCASE)",
+            params![id, name], |row| row.get(0)).map_err(sqlite)?;
+        if duplicate {
+            return Err(StorageError::Constraint(
+                "A folder with that name already exists here.".into(),
+            ));
+        }
+        let changed = transaction
             .execute(
                 "UPDATE folders SET name=?1, modified_at=?2 WHERE id=?3",
                 params![name, now, id],
@@ -87,11 +111,23 @@ impl Library {
         if changed == 0 {
             return Err(StorageError::NotFound("folder"));
         }
-        Ok(())
+        transaction.commit().map_err(sqlite)
     }
 
     pub fn delete_folder(&mut self, id: i64) -> Result<(), StorageError> {
-        let transaction = self.connection.transaction().map_err(sqlite)?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(sqlite)?;
+        let conflict: Option<String> = transaction.query_row(
+            "SELECT child.name FROM folders child JOIN folders root ON root.name=child.name COLLATE NOCASE
+             WHERE child.parent_id=?1 AND root.parent_id IS NULL AND root.id<>?1 LIMIT 1",
+            [id], |row| row.get(0)).optional().map_err(sqlite)?;
+        if let Some(name) = conflict {
+            return Err(StorageError::Constraint(format!(
+                "Rename the subfolder “{name}” first. A top-level folder already has that name."
+            )));
+        }
         transaction
             .execute("UPDATE folders SET parent_id=NULL WHERE parent_id=?1", [id])
             .map_err(sqlite)?;
@@ -124,7 +160,7 @@ impl Library {
         let normalized = normalize_url(feed_url);
         validate_web_url(&normalized)?;
         let stable_id = feed_id(&normalized);
-        let title = checked_name(title, "feed title")?;
+        let title = checked_name(title, "feed title", MAX_FEED_NAME_CHARS)?;
         self.connection.execute(
             "INSERT INTO feeds(stable_id, normalized_url, fetch_url, site_url, display_name, publisher_name, format, created_at, modified_at) VALUES(?1,?2,?3,?4,?5,?5,?6,?7,?7)",
             params![stable_id, normalized, feed_url, site_url, title, format_string(format), now],
@@ -151,7 +187,7 @@ impl Library {
         now: i64,
     ) -> Result<(), StorageError> {
         let value = custom_name
-            .map(|name| checked_name(name, "custom feed name"))
+            .map(|name| checked_name(name, "custom feed name", MAX_FEED_NAME_CHARS))
             .transpose()?;
         let transaction = self.connection.transaction().map_err(sqlite)?;
         let changed = transaction.execute("UPDATE feeds SET custom_name=?1, display_name=COALESCE(?1,publisher_name), modified_at=?2 WHERE stable_id=?3", params![value, now, stable_id]).map_err(sqlite)?;
@@ -337,22 +373,17 @@ impl Library {
                 continue;
             }
             upsert_article(&transaction, incoming, &prepared.stable_feed_id, now)?;
-            update_fts(
-                &transaction,
-                &incoming.article.stable_id,
-                &incoming.article.title,
-                incoming.article.summary.as_deref(),
-                incoming.article.content.as_deref(),
-                &feed_name,
-            )?;
+            update_fts(&transaction, &incoming.article.stable_id, &feed_name)?;
             if existed {
                 stats.updated += 1;
             } else {
                 stats.inserted += 1;
             }
         }
+        // A replacement document owns both validators. Only record_refresh
+        // (304 or failure) may retain a validator omitted by the server.
         if let Some(metadata) = refresh {
-            transaction.execute("UPDATE feeds SET etag=COALESCE(?1,etag),last_modified=COALESCE(?2,last_modified),last_refresh_attempt_at=?3,last_refresh_at=COALESCE(?4,?3),last_http_status=?5,consecutive_failures=0,last_refresh_status='success',last_refresh_error=NULL,effective_fetch_url=COALESCE(?6,effective_fetch_url),modified_at=?3 WHERE stable_id=?7", params![metadata.etag,metadata.last_modified,metadata.attempted_at,metadata.succeeded_at,metadata.http_status.map(i64::from),metadata.final_fetch_url,prepared.stable_feed_id]).map_err(sqlite)?;
+            transaction.execute("UPDATE feeds SET etag=?1,last_modified=?2,last_refresh_attempt_at=?3,last_refresh_at=COALESCE(?4,?3),last_http_status=?5,consecutive_failures=0,last_refresh_status='success',last_refresh_error=NULL,effective_fetch_url=COALESCE(?6,effective_fetch_url),modified_at=?3 WHERE stable_id=?7", params![metadata.etag,metadata.last_modified,metadata.attempted_at,metadata.succeeded_at,metadata.http_status.map(i64::from),metadata.final_fetch_url,prepared.stable_feed_id]).map_err(sqlite)?;
         } else {
             transaction.execute("UPDATE feeds SET last_refresh_at=?1,last_refresh_status='success',modified_at=?1 WHERE stable_id=?2", params![now, prepared.stable_feed_id]).map_err(sqlite)?;
         }
@@ -396,6 +427,20 @@ impl Library {
             return Err(StorageError::NotFound("article"));
         }
         Ok(())
+    }
+
+    // Resolve toggles against the committed row, even when multiple UI actions
+    // are queued behind a refresh. Explicit menu commands still set a value.
+    pub fn toggle_article_read(&self, id: &str, now: i64) -> Result<bool, StorageError> {
+        self.connection.query_row(
+            "UPDATE articles SET is_read=NOT is_read,modified_at=?2 WHERE stable_id=?1 RETURNING is_read",
+            params![id,now], |row| row.get(0)).optional().map_err(sqlite)?.ok_or(StorageError::NotFound("article"))
+    }
+
+    pub fn toggle_article_starred(&self, id: &str, now: i64) -> Result<bool, StorageError> {
+        self.connection.query_row(
+            "UPDATE articles SET is_starred=NOT is_starred,modified_at=?2 WHERE stable_id=?1 RETURNING is_starred",
+            params![id,now], |row| row.get(0)).optional().map_err(sqlite)?.ok_or(StorageError::NotFound("article"))
     }
 
     pub fn unstar_all(&mut self, now: i64) -> Result<usize, StorageError> {
@@ -459,11 +504,13 @@ impl Library {
         let mut statement = self
             .connection
             .prepare(
-                "SELECT feeds.stable_id, count(articles.stable_id)
+                "SELECT feeds.stable_id, COALESCE(counts.unread, 0)
                  FROM feeds
-                 LEFT JOIN articles
-                   ON articles.feed_stable_id=feeds.stable_id AND articles.is_read=0
-                 GROUP BY feeds.stable_id
+                 LEFT JOIN (
+                     SELECT feed_stable_id, count(*) AS unread
+                     FROM articles INDEXED BY articles_unread_feed_idx
+                     WHERE is_read=0 GROUP BY feed_stable_id
+                 ) counts ON counts.feed_stable_id=feeds.stable_id
                  ORDER BY feeds.stable_id",
             )
             .map_err(sqlite)?;
@@ -630,6 +677,46 @@ impl Library {
             .map_err(|error| StorageError::Search(error.to_string()))
     }
 
+    pub fn reading_position(
+        &self,
+        id: &str,
+        full_text: bool,
+    ) -> Result<Option<ReadingPosition>, StorageError> {
+        self.connection.query_row(
+            "SELECT progress, paged, anchor FROM reading_positions WHERE article_id=?1 AND full_text=?2",
+            params![id,full_text],
+            |row| Ok(ReadingPosition { progress: row.get(0)?, paged: row.get(1)?, anchor: row.get(2)? }),
+        ).optional().map_err(sqlite)
+    }
+
+    pub fn save_reading_position(
+        &self,
+        id: &str,
+        full_text: bool,
+        position: ReadingPosition,
+    ) -> Result<(), StorageError> {
+        if !(0.0..=1.0).contains(&position.progress) {
+            return Err(StorageError::InvalidInput("invalid reading progress"));
+        }
+        // A background refresh can prune the story before this save runs.
+        self.connection
+            .execute(
+                "INSERT INTO reading_positions(article_id, progress, paged, anchor, full_text)
+             SELECT stable_id, ?2, ?3, ?4, ?5 FROM articles WHERE stable_id=?1
+             ON CONFLICT(article_id, full_text) DO UPDATE SET progress=excluded.progress,
+                paged=excluded.paged, anchor=excluded.anchor",
+                params![
+                    id,
+                    position.progress,
+                    position.paged,
+                    position.anchor,
+                    full_text
+                ],
+            )
+            .map_err(sqlite)?;
+        Ok(())
+    }
+
     pub fn full_article(&self, stable_id: &str) -> Result<FullArticle, StorageError> {
         self.connection.query_row("SELECT a.stable_id,a.feed_stable_id,f.display_name,a.provider_id,a.url,a.title,a.author,a.summary,a.content,a.published_at,a.updated_at,a.image_url,a.image_source,a.enclosure_url,a.enclosure_type,a.is_read,a.is_starred,a.inserted_at FROM articles a JOIN feeds f ON f.stable_id=a.feed_stable_id WHERE a.stable_id=?1", [stable_id], map_full_article).optional().map_err(sqlite)?.ok_or(StorageError::NotFound("article"))
     }
@@ -647,6 +734,23 @@ impl Library {
     pub fn import_opml(&mut self, input: &str, now: i64) -> Result<ImportStats, StorageError> {
         let library =
             opml::import(input).map_err(|error| StorageError::ImportExport(error.to_string()))?;
+        self.merge_opml(library, now, DuplicatePolicy::UpdateFromFile)
+    }
+
+    /// Restoring an older snapshot adds missing subscriptions without undoing
+    /// a newer folder assignment, feed address or custom name on this device.
+    pub fn restore_opml(&mut self, input: &str, now: i64) -> Result<ImportStats, StorageError> {
+        let library = opml::import_snapshot(input)
+            .map_err(|error| StorageError::ImportExport(error.to_string()))?;
+        self.merge_opml(library, now, DuplicatePolicy::KeepLocal)
+    }
+
+    fn merge_opml(
+        &mut self,
+        library: OpmlLibrary,
+        now: i64,
+        duplicates: DuplicatePolicy,
+    ) -> Result<ImportStats, StorageError> {
         let transaction = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -656,6 +760,18 @@ impl Library {
             ..ImportStats::default()
         };
         for feed in library.feeds {
+            let stable = feed_id(&feed.feed_url);
+            let exists: bool = transaction
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM feeds WHERE stable_id=?1)",
+                    [&stable],
+                    |row| row.get(0),
+                )
+                .map_err(sqlite)?;
+            if exists && matches!(duplicates, DuplicatePolicy::KeepLocal) {
+                stats.duplicates += 1;
+                continue;
+            }
             let mut parent = None;
             for name in &feed.folders {
                 let before: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM folders WHERE parent_id IS ?1 AND name=?2 COLLATE NOCASE)", params![parent,name], |row| row.get(0)).map_err(sqlite)?;
@@ -665,14 +781,6 @@ impl Library {
                 }
                 parent = Some(folder.id);
             }
-            let stable = feed_id(&feed.feed_url);
-            let exists: bool = transaction
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM feeds WHERE stable_id=?1)",
-                    [&stable],
-                    |row| row.get(0),
-                )
-                .map_err(sqlite)?;
             if exists {
                 stats.duplicates += 1;
                 transaction.execute("UPDATE feeds SET folder_id=COALESCE(?1,folder_id),site_url=COALESCE(?2,site_url),fetch_url=?3,modified_at=?4 WHERE stable_id=?5",params![parent,feed.site_url,feed.feed_url,now,stable]).map_err(sqlite)?;
@@ -687,26 +795,53 @@ impl Library {
     }
 
     pub fn export_opml_now(&self) -> Result<String, StorageError> {
+        self.export_current(false)
+    }
+
+    /// A user-facing backup must be importable before replacing a file or
+    /// sending it to relays. The raw OPML API can also serialize an empty DB.
+    pub fn subscription_backup(&self) -> Result<String, StorageError> {
+        self.export_current(true)
+    }
+
+    fn export_current(&self, require_feeds: bool) -> Result<String, StorageError> {
         let created = jiff::Timestamp::now()
             .strftime("%a, %d %b %Y %T +0000")
             .to_string();
-        self.export_opml(&created)
+        self.export_library(&created, require_feeds)
     }
 
     pub fn export_opml(&self, created_rfc2822: &str) -> Result<String, StorageError> {
+        self.export_library(created_rfc2822, false)
+    }
+
+    fn export_library(
+        &self,
+        created_rfc2822: &str,
+        require_feeds: bool,
+    ) -> Result<String, StorageError> {
+        // An import on another connection must not change folders between the reads.
+        let snapshot = self.connection.unchecked_transaction().map_err(sqlite)?;
         let folders = self.list_folders()?;
+        let feeds = self.list_feeds()?;
+        snapshot.commit().map_err(sqlite)?;
+        if require_feeds && feeds.is_empty() {
+            return Err(StorageError::ImportExport(
+                "Add a feed before creating a backup.".into(),
+            ));
+        }
         let by_id: HashMap<i64, FolderRecord> = folders
             .into_iter()
             .map(|folder| (folder.id, folder))
             .collect();
         let mut library = OpmlLibrary::default();
-        for feed in self.list_feeds()? {
+        for feed in feeds {
             let mut path = Vec::new();
             let mut parent = feed.folder_id;
             let mut guard = 0;
             while let Some(id) = parent {
                 guard += 1;
-                if guard > 32 {
+                if guard > opml::MAX_FOLDER_DEPTH {
                     return Err(StorageError::Corruption("folder cycle".into()));
                 }
                 let folder = by_id
@@ -717,7 +852,7 @@ impl Library {
             }
             path.reverse();
             library.feeds.push(OpmlFeed {
-                title: feed.display_name,
+                title: feed.publisher_name,
                 feed_url: feed.fetch_url,
                 site_url: feed.site_url,
                 folders: path,
@@ -725,7 +860,18 @@ impl Library {
                 custom_title: feed.custom_name,
             });
         }
-        Ok(opml::export(&library, created_rfc2822))
+        if library.feeds.len() > opml::MAX_OPML_FEEDS {
+            return Err(StorageError::ImportExport(
+                "Too many feeds for one OPML backup.".into(),
+            ));
+        }
+        let xml = opml::export(&library, created_rfc2822);
+        if xml.len() > opml::MAX_OPML_BYTES {
+            return Err(StorageError::ImportExport(
+                "Backup exceeds the 4 MiB OPML import limit.".into(),
+            ));
+        }
+        Ok(xml)
     }
 
     pub fn stats(&self) -> Result<LibraryStats, StorageError> {
@@ -794,7 +940,7 @@ fn upsert_parsed_feed(
     now: i64,
 ) -> Result<(), StorageError> {
     let feed = &prepared.feed;
-    let publisher = checked_name(&feed.title, "feed title")?;
+    let publisher = checked_name(&feed.title, "feed title", MAX_FEED_NAME_CHARS)?;
     let normalized = normalize_url(source_url);
     validate_web_url(&normalized)?;
     let icons = (!feed.icon_candidates.is_empty()).then(|| feed.icon_candidates.join("\n"));
@@ -826,9 +972,6 @@ fn upsert_article(
 fn update_fts(
     transaction: &Transaction<'_>,
     id: &str,
-    title: &str,
-    summary: Option<&str>,
-    content: Option<&str>,
     feed_name: &str,
 ) -> Result<(), StorageError> {
     let rowid: i64 = transaction
@@ -841,11 +984,26 @@ fn update_fts(
     transaction
         .execute("DELETE FROM article_fts WHERE rowid=?1", [rowid])
         .map_err(|e| StorageError::Search(e.to_string()))?;
-    transaction.execute("INSERT INTO article_fts(rowid,article_id,title,summary,content,feed_name) VALUES(?1,?2,?3,?4,?5,?6)",params![rowid,id,title,summary,content,feed_name]).map_err(|e|StorageError::Search(e.to_string()))?;
+    // A partial refresh can omit text retained by the article upsert.
+    transaction
+        .execute(
+            "INSERT INTO article_fts(rowid,article_id,title,summary,content,feed_name)
+             SELECT rowid,stable_id,title,summary,content,?2 FROM articles WHERE rowid=?1",
+            params![rowid, feed_name],
+        )
+        .map_err(|e| StorageError::Search(e.to_string()))?;
     Ok(())
 }
 fn refresh_feed_fts(transaction: &Transaction<'_>, feed_id: &str) -> Result<(), StorageError> {
-    transaction.execute("UPDATE article_fts SET feed_name=(SELECT display_name FROM feeds WHERE stable_id=?1) WHERE article_id IN (SELECT stable_id FROM articles WHERE feed_stable_id=?1)",[feed_id]).map_err(|e|StorageError::Search(e.to_string()))?;
+    // Avoid rewriting every indexed article when the feed name hasn't changed.
+    transaction
+        .execute(
+            "UPDATE article_fts SET feed_name=(SELECT display_name FROM feeds WHERE stable_id=?1)
+         WHERE rowid IN (SELECT rowid FROM articles WHERE feed_stable_id=?1)
+         AND feed_name IS NOT (SELECT display_name FROM feeds WHERE stable_id=?1)",
+            [feed_id],
+        )
+        .map_err(|e| StorageError::Search(e.to_string()))?;
     Ok(())
 }
 
@@ -878,9 +1036,13 @@ fn ensure_folder(
         sort_order: 0,
     })
 }
-fn checked_name<'a>(value: &'a str, kind: &'static str) -> Result<&'a str, StorageError> {
+fn checked_name<'a>(
+    value: &'a str,
+    kind: &'static str,
+    max_chars: usize,
+) -> Result<&'a str, StorageError> {
     let value = value.trim();
-    if value.is_empty() || value.len() > 1000 {
+    if value.is_empty() || value.chars().count() > max_chars || value.contains('\0') {
         Err(StorageError::InvalidInput(kind))
     } else {
         Ok(value)

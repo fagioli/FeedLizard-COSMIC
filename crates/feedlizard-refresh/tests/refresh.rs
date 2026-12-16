@@ -221,6 +221,59 @@ async fn refresh_persists_validators_uses_304_and_preserves_articles() {
 }
 
 #[tokio::test]
+async fn replacement_without_validators_does_not_revalidate_an_older_body() {
+    let count = AtomicUsize::new(0);
+    let base = server(
+        move |request| {
+            let n = count.fetch_add(1, Ordering::SeqCst);
+            if n == 1 {
+                return response(
+                    200,
+                    "application/rss+xml",
+                    rss("News", 1).replace("News 0", "Correction"),
+                );
+            }
+            if request.headers.contains_key("if-none-match")
+                || request.headers.contains_key("if-modified-since")
+            {
+                return response(304, "application/rss+xml", String::new());
+            }
+            let mut reply = response(200, "application/rss+xml", rss("News", 1));
+            reply.headers.extend([
+                ("ETag".into(), "\"v1\"".into()),
+                (
+                    "Last-Modified".into(),
+                    "Wed, 21 Oct 2015 07:28:00 GMT".into(),
+                ),
+            ]);
+            reply
+        },
+        Arc::default(),
+        Arc::default(),
+    )
+    .await;
+    let (_directory, mut library) = library();
+    let id = library
+        .add_subscription(&format!("{base}/feed"), "Sample", FeedFormat::Rss, None, 1)
+        .unwrap();
+    let service = coordinator(4, 2);
+    for expected in ["News 0", "Correction", "News 0"] {
+        let result = service
+            .refresh_one(&mut library, &id, &CancellationToken::default())
+            .await
+            .unwrap();
+        assert_eq!(result.state, RefreshState::Updated);
+        let feed = library.feed(&id).unwrap();
+        assert_eq!(feed.etag.is_some(), expected == "News 0");
+        assert_eq!(feed.last_modified.is_some(), expected == "News 0");
+        let page = library
+            .article_page(feedlizard_storage::ArticleScope::Library, 1, None)
+            .unwrap();
+        assert_eq!(page.items[0].title, expected);
+    }
+}
+
+#[tokio::test]
 async fn atom_json_and_last_modified_paths_ingest_deterministically() {
     let active = Arc::new(AtomicUsize::new(0));
     let peak = Arc::new(AtomicUsize::new(0));
@@ -414,6 +467,7 @@ async fn cancellation_and_offline_failure_preserve_local_state() {
         .add_subscription(&format!("{base}/slow"), "Slow", FeedFormat::Rss, None, 1)
         .unwrap();
     let token = CancellationToken::default();
+    let before = library.feed(&id).unwrap();
     let trigger = token.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -424,6 +478,7 @@ async fn cancellation_and_offline_failure_preserve_local_state() {
         .await
         .unwrap();
     assert_eq!(cancelled.state, RefreshState::Cancelled);
+    assert_eq!(library.feed(&id).unwrap(), before);
     assert_eq!(library.stats().unwrap().articles, 0);
     let offline_url = "http://127.0.0.1:1/offline";
     let offline_id = library
@@ -434,6 +489,7 @@ async fn cancellation_and_offline_failure_preserve_local_state() {
         .await
         .unwrap();
     assert_eq!(failed.state, RefreshState::Failed);
+    assert_eq!(library.feed(&offline_id).unwrap().consecutive_failures, 1);
     assert_eq!(library.stats().unwrap().articles, 0);
 }
 

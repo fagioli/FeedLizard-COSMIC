@@ -113,6 +113,8 @@ enum Message {
     Read(Read),
     Select(Scope),
     Open(String),
+    ToggleRead(String),
+    ToggleStar(String),
     SetStar(String, bool),
     SetRead(String, bool),
     Copy(String),
@@ -361,6 +363,8 @@ impl cosmic::Application for FeedLizard {
             }
             Message::More => self.load_more(),
             Message::Open(id) => self.open(id),
+            Message::ToggleRead(id) => self.worker.send(Command::ToggleRead(id)),
+            Message::ToggleStar(id) => self.worker.send(Command::ToggleStar(id)),
             Message::SetStar(id, starred) => self.worker.send(Command::SetStarred { id, starred }),
             Message::SetRead(id, read) => self.worker.send(Command::SetRead { id, read }),
             Message::Read(msg) => return self.read(msg),
@@ -485,7 +489,20 @@ impl FeedLizard {
 
     fn read(&mut self, message: Read) -> Job {
         use reading::Effect;
-        match self.reading.update(message) {
+        let before = self.reading.position();
+        let effect = self.reading.update(message);
+        let (full_text, position) = self.reading.position();
+        if before.0 == full_text
+            && before.1 != position
+            && let Some(article) = &self.reading.article
+        {
+            self.worker.send(Command::SavePosition {
+                id: article.stable_id.clone(),
+                full_text,
+                position,
+            });
+        }
+        match effect {
             Effect::None => (),
             Effect::Back => {
                 self.show_reader = false;
@@ -494,18 +511,12 @@ impl FeedLizard {
             }
             Effect::Read => {
                 if let Some(a) = &self.reading.article {
-                    self.worker.send(Command::SetRead {
-                        id: a.stable_id.clone(),
-                        read: !a.is_read,
-                    });
+                    self.worker.send(Command::ToggleRead(a.stable_id.clone()));
                 }
             }
             Effect::Star => {
                 if let Some(a) = &self.reading.article {
-                    self.worker.send(Command::SetStarred {
-                        id: a.stable_id.clone(),
-                        starred: !a.is_starred,
-                    });
+                    self.worker.send(Command::ToggleStar(a.stable_id.clone()));
                 }
             }
             Effect::Copy(url) => return self.copy(url),
@@ -533,9 +544,9 @@ impl FeedLizard {
                         .chain(window::size(id).map(|_| Action::App(Message::RestoreSelection)));
                 }
             }
-            Effect::Top => {
+            Effect::DocumentChanged => {
                 self.media.load_article(&self.reading);
-                return top("article");
+                return self.restore_progress();
             }
             Effect::ScrollBy(y) => {
                 return scrollable::scroll_by(

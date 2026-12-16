@@ -4,7 +4,10 @@
 use super::Job;
 use cosmic::iced::{
     Rectangle, Vector,
-    advanced::widget::{Id, Operation, operate, operation::Scrollable},
+    advanced::widget::{
+        Id, Operation, operate,
+        operation::{Focusable, Scrollable},
+    },
     widget::scrollable::AbsoluteOffset,
 };
 
@@ -14,12 +17,24 @@ pub fn id(story: &str) -> Id {
 
 pub fn selection(story: &str) -> Job {
     operate(Reveal {
-        target: id(story),
+        target: Target::Story(id(story)),
         row: None,
     })
 }
+pub fn dialog_focus() -> Job {
+    operate(Reveal {
+        target: Target::Dialog,
+        row: None,
+    })
+}
+
+enum Target {
+    Story(Id),
+    Dialog,
+}
+
 struct Reveal {
-    target: Id,
+    target: Target,
     row: Option<Rectangle>,
 }
 
@@ -35,13 +50,31 @@ fn offset(row: Rectangle, bounds: Rectangle, y: f32) -> Option<f32> {
     }
 }
 
+fn dialog_list(id: Option<&Id>) -> bool {
+    id == Some(&Id::new("discover-list")) || id == Some(&Id::new("dialog-scroll"))
+}
+
 impl<T> Operation<T> for Reveal {
     fn traverse(&mut self, op: &mut dyn FnMut(&mut dyn Operation<T>)) {
         op(self)
     }
     fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
-        if id == Some(&self.target) {
+        if let Target::Story(story) = &self.target
+            && id == Some(story)
+        {
             self.row = Some(bounds)
+        }
+    }
+    fn focusable(&mut self, _: Option<&Id>, bounds: Rectangle, state: &mut dyn Focusable) {
+        if matches!(self.target, Target::Dialog) && state.is_focused() {
+            self.row = Some(bounds.expand(3.));
+        }
+    }
+    fn pre_operation(&mut self, id: Option<&Id>) {
+        // The input above the list can also have focus. Only reveal descendants
+        // visited between the scrollable's pre_operation and scrollable calls.
+        if matches!(self.target, Target::Dialog) && dialog_list(id) {
+            self.row = None;
         }
     }
     fn scrollable(
@@ -52,7 +85,11 @@ impl<T> Operation<T> for Reveal {
         translation: Vector,
         state: &mut dyn Scrollable,
     ) {
-        if id == Some(&Id::new("stories"))
+        let list = match self.target {
+            Target::Story(_) => id == Some(&Id::new("stories")),
+            Target::Dialog => dialog_list(id),
+        };
+        if list
             && let Some(row) = self.row
             && let Some(y) = offset(row, bounds, translation.y)
         {

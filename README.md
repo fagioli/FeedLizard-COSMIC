@@ -5,19 +5,21 @@
 FeedLizard is a native Linux reader for RSS, Atom and JSON Feed, built with
 Rust and [libcosmic](https://github.com/pop-os/libcosmic). Follow sites in one
 inbox, search saved articles offline and switch from scrolling to a two-page
-spread when you want to settle into a long read.
+spread when you want to settle into a long read. FeedLizard
+remembers where you left off in each story, including separate positions for
+the feed excerpt and the full article.
 
 Your library lives on your computer. There’s no account to create, no advertising
 and no telemetry.
 
-## Install the Linux beta
+## Install FeedLizard 1.0 RC1
 
-**Upgrading from Beta 3 or earlier?** Quit FeedLizard and
+**Upgrading or building from source?** Quit FeedLizard and
 [back up your library folder](docs/DISTRIBUTION.md#repository-retention-and-rollback)
-before opening Beta 4. It upgrades your library automatically. You’ll need
-the backup to go back to an earlier version.
+before the first launch. RC1 upgrades the database to
+schema 5. Beta 4 and earlier need the original backup to reopen your library.
 
-[Download FeedLizard from GitHub Releases](https://github.com/fagioli/FeedLizard-COSMIC/releases).
+[Download RC1 from GitHub Releases](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.0.0-rc.1).
 Choose one package for your computer. For most desktops, start with the Flatpak.
 
 | Processor | Flatpak | Debian 13 or Ubuntu 26.04 |
@@ -46,8 +48,10 @@ You choose whether to add it to your panel in COSMIC Settings.
 
 ## Make it yours
 
-- **Discover Feeds** lets you search a built-in directory by site or topic.
-  Choose several publishers at once. Browsing the directory works offline.
+- **Discover Feeds** has the same 324 feeds as FeedLizard for iOS. Each of the
+  21 topics has an icon and a feed count. Search the whole directory or open
+  a topic to narrow your search. Press **Esc** to go back to the topics.
+  You can pick feeds across topics and add them together. Browsing works offline.
 - **Add a Feed** accepts a feed URL or a website address. If a site offers
   several feeds, you can choose which one to follow.
 - **Import OPML** brings over subscriptions and folders from another reader.
@@ -103,8 +107,10 @@ feed URLs contain access tokens.
 For an encrypted copy, open **Preferences → Nostr Backup**. Generate a dedicated
 key or use an existing Nostr private key. **Save the private key somewhere safe
 before you continue.** FeedLizard can’t recover it. Select **Back Up Now** to
-send an encrypted snapshot to independent relays. To restore, choose a snapshot,
-review the proposed changes and confirm the merge.
+send an encrypted snapshot to five relays. FeedLizard reports how many confirmed
+receipt. To restore, choose a snapshot, review the proposed changes and confirm
+the merge. Restore adds missing feeds and keeps your existing subscriptions
+unchanged. A single valid copy is enough.
 
 Both methods cover subscriptions, folders and custom names. Reading history,
 stars and saved articles stay on your device. Each Nostr backup is manual.

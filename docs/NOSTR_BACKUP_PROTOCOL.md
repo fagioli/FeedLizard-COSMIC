@@ -65,6 +65,11 @@ Apply limits at each decoding step, including during decompression.
 
 ## Relay queries and validation
 
+Manual backups send the same signed event to five default relays in parallel.
+FeedLizard counts positive acknowledgements. A timeout or rejection from one
+relay leaves the confirmations from the others intact. Acknowledgement does
+not guarantee future retention.
+
 For recovery, the client needs the same private key and a reachable relay
 holding a valid snapshot. The Linux client’s default relay list lives in
 [the Nostr worker](../crates/feedlizard-app/src/nostr_worker.rs).
@@ -86,10 +91,13 @@ For each candidate, perform the following checks before presenting it.
    a bounded reader.
 7. Validate the UTF-8 OPML document.
 
-Discard any candidate that fails validation. A single relay can supply a
+Verify each relay copy before grouping it by event ID. Discard any candidate
+that fails validation. A single relay can supply a
 valid snapshot. Show the same validated event only once, even when several
 relays return it. Searching and previewing leave the subscription library
-unchanged.
+unchanged. If any relay fails and no valid snapshot is available from the
+others, report an incomplete search. Only report an empty history when all
+relays answered and no valid backup was found.
 
 ## History and restore
 
@@ -101,8 +109,11 @@ relay retention.
 
 Selecting a snapshot opens a preview with the backup time, feed and folder
 counts, additions and existing subscriptions. Only **Restore** confirms a
-transactional OPML merge. The merge preserves local-only subscriptions and
-avoids duplicate feeds. Canceling the preview makes no changes.
+transactional OPML merge. Restore adds missing subscriptions only. Existing
+feed addresses, folders and custom names stay unchanged. When the same feed
+appears more than once in a snapshot, the first occurrence determines its
+folder and name. Preview and restore count the subscription once. Canceling
+the preview makes no changes.
 
 ## Privacy and key custody
 

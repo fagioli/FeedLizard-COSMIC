@@ -12,8 +12,8 @@ fi
 flatpak install --user -y --noninteractive --no-related "$(realpath "$1")"
 share="$(flatpak info --user --show-location "$app")/files/share"
 test -s "$share/icons/Cosmic/index.theme"
-test -s "$share/icons/hicolor/scalable/apps/$app.svg"
-test -s "$share/icons/hicolor/512x512/apps/$app.png"
+cmp "$scripts/../data/$app.svg" "$share/icons/hicolor/scalable/apps/$app.svg"
+cmp "$scripts/../data/$app.png" "$share/icons/hicolor/512x512/apps/$app.png"
 grep -Fxq "Icon=$app" "$share/applications/$app.desktop"
 database="$root/data/feedlizard/library.sqlite3"
 launcher=(flatpak run --user --file-forwarding "$app")

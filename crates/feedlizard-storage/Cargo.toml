@@ -10,3 +10,4 @@ publish = false
 jiff = "1.1.1"
 feedlizard-core = { path = "../feedlizard-core" }
 rusqlite = { version = "0.41", features = ["bundled"] }
+tempfile = "3"

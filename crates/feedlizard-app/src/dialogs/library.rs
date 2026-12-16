@@ -1,57 +1,115 @@
 use super::*;
 use cosmic::iced::advanced::text::Wrapping;
+use feedlizard_storage::{MAX_FEED_NAME_CHARS, MAX_FOLDER_NAME_CHARS};
 
 pub(super) struct Directory {
+    topic: Option<&'static str>,
+    browse_offset: f32,
     query: String,
-    chosen: [bool; ENTRIES.len()],
-    subscribed: [bool; ENTRIES.len()],
+    chosen: Vec<bool>,
+    subscribed: Vec<bool>,
 }
 
 impl Directory {
     fn new(feeds: &[FeedRecord]) -> Self {
-        let ids = discover_feeds::subscribed_ids(feeds);
         Self {
+            topic: None,
+            browse_offset: 0.,
             query: String::new(),
-            chosen: [false; ENTRIES.len()],
-            subscribed: ENTRIES.map(|entry| discover_feeds::is_subscribed(&entry, &ids)),
+            chosen: vec![false; ENTRIES.len()],
+            subscribed: discover_feeds::subscriptions(feeds),
         }
     }
 
-    fn view(&self) -> Element<'_, Msg> {
-        let filter = self.query.trim().to_lowercase();
-        let mut list = w::Column::new().spacing(10).width(Fill);
-        let mut found = false;
-        for category in discover_feeds::CATEGORIES {
-            let mut heading = false;
-            for (index, item) in ENTRIES.iter().enumerate() {
-                if item.category != category
-                    || ![item.name, category, item.website_url]
-                        .iter()
-                        .any(|field| field.to_lowercase().contains(&filter))
-                {
-                    continue;
-                }
-                if !heading {
-                    if found {
-                        list = list.push(w::divider::horizontal::light());
-                    }
-                    list = list.push(text::heading(category));
-                    heading = true;
-                    found = true;
-                }
-                let row = if self.subscribed[index] {
-                    w::checkbox(true).label(format!("{}  ·  Following", item.name))
-                } else {
-                    w::checkbox(self.chosen[index])
-                        .label(item.name)
-                        .on_toggle(move |_| Msg::PickFeed(index))
-                };
-                list = list.push(row.width(Fill));
+    fn browsing(&self) -> bool {
+        self.topic.is_none() && self.query.trim().is_empty()
+    }
+
+    fn reset_scroll(&self) -> Effect {
+        use cosmic::iced::widget::scrollable;
+        let y = if self.browsing() {
+            self.browse_offset
+        } else {
+            0.
+        };
+        Effect::Task(scrollable::scroll_to(
+            "discover-list".into(),
+            scrollable::AbsoluteOffset {
+                x: None,
+                y: Some(y),
+            },
+        ))
+    }
+
+    fn results(&self) -> Element<'static, Msg> {
+        let mut list = w::Column::new().spacing(2).width(Fill);
+        let mut category = None;
+        for (index, item) in discover_feeds::matches(&self.query) {
+            if self.topic.is_some_and(|topic| topic != item.category) {
+                continue;
             }
+            if self.topic.is_none() && category != Some(item.category) {
+                if category.is_some() {
+                    list = list.push(w::divider::horizontal::light());
+                }
+                list = list.push(w::container(text::heading(item.category)).padding([6, 8]));
+            }
+            category = Some(item.category);
+            let row: Element<'_, Msg> = if self.subscribed[index] {
+                w::container(w::checkbox(true).label(format!("{}  ·  Following", item.name)))
+                    .padding([7, 8])
+                    .width(Fill)
+                    .into()
+            } else {
+                // The checkbox handles pointer clicks, and the enclosing row
+                // supplies keyboard focus and an Enter action.
+                let check = w::checkbox(self.chosen[index])
+                    .label(item.name)
+                    .on_toggle(move |_| Msg::PickFeed(index));
+                button::custom(check)
+                    .class(cosmic::theme::Button::ListItem([8.; 4]))
+                    .name(item.name)
+                    .description(if self.chosen[index] {
+                        "Selected"
+                    } else {
+                        "Not selected"
+                    })
+                    .padding([7, 8])
+                    .width(Fill)
+                    .on_press(Msg::PickFeed(index))
+                    .into()
+            };
+            list = list.push(row);
         }
-        if !found {
+        if category.is_none() {
             list = list.push(text::body("No matching sites. Try another name or topic."));
         }
+        list.padding([4, 6]).into()
+    }
+
+    fn view(&self) -> Element<'_, Msg> {
+        let list = if self.browsing() {
+            topics::browse(&self.chosen)
+        } else {
+            self.results()
+        };
+        let mut scroll =
+            w::scrollable(list)
+                .id("discover-list")
+                .height(Fill)
+                .name(if self.browsing() {
+                    "Feed topics"
+                } else {
+                    "Available feeds"
+                });
+        if self.browsing() {
+            scroll = scroll.on_scroll(|v| Msg::TopicScroll(v.absolute_offset().y));
+        }
+        let prompt = if self.topic.is_some() {
+            "Search this topic"
+        } else {
+            "Search sites and topics"
+        };
         let count = self.chosen.iter().filter(|value| **value).count();
         let label = match count {
             0 => "Add Feeds".into(),
@@ -59,20 +117,27 @@ impl Directory {
             _ => format!("Add {count} Feeds"),
         };
         w::dialog()
-            .title("Discover Feeds")
-            .width(508.0)
-            .max_height(586.0)
+            .title(self.topic.unwrap_or("Discover Feeds"))
+            .width(516.0)
+            // Ten complete topic rows at the default COSMIC text scale.
+            .max_height(688.0)
             .control(
-                w::search_input("Search sites and topics", self.query.as_str())
-                    .id(field_id())
-                    .on_input(Msg::Input)
-                    .on_clear(Msg::Input(String::new())),
+                w::Row::new()
+                    .align_y(Alignment::Center)
+                    .spacing(8)
+                    .push(
+                        w::search_input(prompt, self.query.as_str())
+                            .id(field_id())
+                            .on_input(Msg::Input)
+                            .on_clear(Msg::Input(String::new())),
+                    )
+                    .push_maybe(self.topic.map(|_| {
+                        button::text("Topics")
+                            .leading_icon(w::icon::from_name("go-previous-symbolic"))
+                            .on_press(Msg::Topic(None))
+                    })),
             )
-            .control(
-                w::scrollable(list.padding([6, 10]))
-                    .name("Available feeds")
-                    .height(Fill),
-            )
+            .control(scroll)
             .secondary_action(button::standard("Cancel").on_press(Msg::Close))
             .primary_action(submit(label, count > 0))
             .into()
@@ -142,7 +207,10 @@ impl EditFeed {
             fields,
             if self.failures > 0 { 488.0 } else { 430.0 },
         )
-        .primary_action(submit("Save", self.name.trim().len() <= 1000))
+        .primary_action(submit(
+            "Save",
+            self.name.trim().chars().count() <= MAX_FEED_NAME_CHARS,
+        ))
         .into()
     }
 }
@@ -279,6 +347,12 @@ pub(super) fn view(screen: &Screen) -> Element<'_, Msg> {
             let mut content = w::Column::new()
                 .spacing(12)
                 .push(field("Folder name", name));
+            let length = name.trim().chars().count();
+            if length > MAX_FOLDER_NAME_CHARS {
+                content = content.push(text::caption(format!(
+                    "Use up to {MAX_FOLDER_NAME_CHARS} characters."
+                )));
+            }
             if id.is_some() {
                 content = content.push(button::text("Delete Folder…").on_press(Msg::DeleteFolder));
             }
@@ -288,7 +362,7 @@ pub(super) fn view(screen: &Screen) -> Element<'_, Msg> {
                 ("New Folder", "Create", 198.0)
             };
             sheet(title, content, height)
-                .primary_action(submit(label, (1..=1000).contains(&name.trim().len())))
+                .primary_action(submit(label, (1..=MAX_FOLDER_NAME_CHARS).contains(&length)))
                 .into()
         }
         Screen::Confirm {
@@ -315,6 +389,14 @@ pub(super) fn view(screen: &Screen) -> Element<'_, Msg> {
 }
 
 impl Dialogs {
+    pub fn escape(&self) -> Msg {
+        if matches!(self.screen.as_ref(), Some(Screen::Discover(d)) if d.topic.is_some()) {
+            Msg::Topic(None)
+        } else {
+            Msg::Close
+        }
+    }
+
     pub(super) fn library_update(
         &mut self,
         msg: Msg,
@@ -336,6 +418,22 @@ impl Dialogs {
                 }
             }
             Msg::Discover => self.screen = Some(Screen::Discover(Directory::new(feeds))),
+            Msg::Topic(topic) => {
+                if let Some(Screen::Discover(directory)) = &mut self.screen {
+                    directory.topic = topic;
+                    directory.query.clear();
+                    return vec![focus(), directory.reset_scroll()];
+                }
+                return vec![];
+            }
+            Msg::TopicScroll(y) => {
+                if let Some(Screen::Discover(directory)) = &mut self.screen
+                    && directory.browsing()
+                {
+                    directory.browse_offset = y;
+                }
+                return vec![];
+            }
             Msg::NewFolder => {
                 self.screen = Some(Screen::Folder {
                     id: None,
@@ -358,7 +456,10 @@ impl Dialogs {
             Msg::Input(value) => {
                 match self.screen.as_mut() {
                     Some(Screen::Add { url, .. }) => *url = value,
-                    Some(Screen::Discover(directory)) => directory.query = value,
+                    Some(Screen::Discover(directory)) => {
+                        directory.query = value;
+                        return vec![directory.reset_scroll()];
+                    }
                     Some(Screen::Folder { name, .. }) => *name = value,
                     Some(Screen::Feed(item)) => item.name = value,
                     _ => {}
@@ -476,13 +577,11 @@ impl Dialogs {
                 });
             }
             Screen::Discover(directory) => {
-                let ids = discover_feeds::subscribed_ids(feeds);
+                let subscribed = discover_feeds::subscriptions(feeds);
                 let entries: Vec<_> = ENTRIES
                     .iter()
                     .enumerate()
-                    .filter(|(index, entry)| {
-                        directory.chosen[*index] && !discover_feeds::is_subscribed(entry, &ids)
-                    })
+                    .filter(|(index, _)| directory.chosen[*index] && !subscribed[*index])
                     .map(|(_, item)| (item.name.to_owned(), item.feed_url.to_owned()))
                     .collect();
                 if entries.is_empty() {
@@ -498,7 +597,7 @@ impl Dialogs {
             }
             Screen::Folder { id, name } => {
                 let name = name.trim().to_owned();
-                if !(1..=1000).contains(&name.len()) {
+                if !(1..=MAX_FOLDER_NAME_CHARS).contains(&name.chars().count()) {
                     return effects;
                 }
                 effects.push(Effect::Storage(match *id {
@@ -508,7 +607,7 @@ impl Dialogs {
             }
             Screen::Feed(item) => {
                 let name = item.name.trim();
-                if name.len() > 1000 {
+                if name.chars().count() > MAX_FEED_NAME_CHARS {
                     return effects;
                 }
                 let name = (!name.is_empty()).then(|| name.to_owned());

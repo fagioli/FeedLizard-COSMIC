@@ -17,7 +17,7 @@ use cosmic::iced::{
 use cosmic::widget::{self, button, icon, text};
 use cosmic::{Element, font, theme};
 use feedlizard_reader::{Block, Document, Link, PageStyle};
-use feedlizard_storage::FullArticle;
+use feedlizard_storage::{FullArticle, ReadingPosition};
 use jiff::{Timestamp, tz::TimeZone};
 use url::Url;
 
@@ -55,7 +55,7 @@ pub enum Effect {
     Open(String),
     Extract { id: String, url: String },
     Fullscreen(bool),
-    Top,
+    DocumentChanged,
     ScrollBy(f32),
     ScrollTo(f32),
     SaveZoom(u16),
@@ -70,6 +70,7 @@ pub struct Reading {
     feed: Option<Story>,
     full: Option<Story>,
     showing_full: bool,
+    alternate: Option<ReadingPosition>,
     loading: bool,
     failed: Option<String>,
     tools: bool,
@@ -89,6 +90,7 @@ impl Default for Reading {
             feed: None,
             full: None,
             showing_full: false,
+            alternate: None,
             loading: false,
             failed: None,
             tools: false,
@@ -247,12 +249,55 @@ impl Reading {
         }
     }
 
-    fn reset_position(&mut self) {
-        self.progress = 0.;
-        *self.pages.get_mut() = pages::Layout::default();
+    pub fn position(&self) -> (bool, ReadingPosition) {
+        let pages = self.pages.borrow();
+        (
+            self.showing_full,
+            ReadingPosition {
+                progress: if self.paged {
+                    pages.position()
+                } else {
+                    self.progress
+                },
+                paged: self.paged,
+                anchor: if self.paged {
+                    pages.saved_anchor()
+                } else {
+                    None
+                },
+            },
+        )
     }
 
-    /// Only successful replacements should cause the host to scroll to top.
+    pub fn resume(&mut self, feed: Option<ReadingPosition>, full: Option<ReadingPosition>) {
+        self.alternate = full;
+        self.restore_position(feed);
+    }
+
+    fn restore_position(&mut self, saved: Option<ReadingPosition>) {
+        let saved = saved.unwrap_or(ReadingPosition {
+            paged: self.paged,
+            ..Default::default()
+        });
+        self.paged = self.book || saved.paged;
+        self.progress = saved.progress;
+        let pages = self.pages.get_mut();
+        *pages = pages::Layout::default();
+        if self.paged {
+            pages.restore(saved.anchor, saved.progress);
+        }
+    }
+
+    // Feed excerpts and extracted web pages are different documents. Keep
+    // independent positions without re-fetching a site on startup.
+    fn switch_document(&mut self) {
+        let current = self.position().1;
+        let other = self.alternate.replace(current);
+        self.showing_full = !self.showing_full;
+        self.restore_position(other);
+    }
+
+    /// Only replace the current document after a successful extraction.
     pub fn extracted(&mut self, id: &str, result: Result<Document, String>) -> bool {
         if !self.loading {
             return false;
@@ -264,9 +309,8 @@ impl Reading {
         match result {
             Ok(doc) if !doc.blocks.is_empty() => {
                 self.full = Some(Story::new(article, doc));
-                self.showing_full = true;
                 self.failed = None;
-                self.reset_position();
+                self.switch_document();
                 return true;
             }
             Ok(_) => self.failed = Some("No readable article text was found.".into()),
@@ -306,9 +350,8 @@ impl Reading {
             Msg::Original => url().cloned().map_or(Effect::None, Effect::Open),
             Msg::Link(target) if web_url(&target) => Effect::Open(target),
             Msg::FullText if !self.loading && self.full.is_some() => {
-                self.showing_full = !self.showing_full;
-                self.reset_position();
-                Effect::Top
+                self.switch_document();
+                Effect::DocumentChanged
             }
             Msg::FullText if !self.loading => {
                 let Some(link) = url() else {
@@ -876,9 +919,9 @@ mod tests {
             })
         ));
         assert!(pane.showing_full && pane.failed.is_none());
-        assert_eq!(pane.update(Msg::FullText), Effect::Top);
+        assert_eq!(pane.update(Msg::FullText), Effect::DocumentChanged);
         assert!(!pane.showing_full);
-        assert_eq!(pane.update(Msg::FullText), Effect::Top);
+        assert_eq!(pane.update(Msg::FullText), Effect::DocumentChanged);
         assert!(pane.showing_full);
         pane.update(Msg::Progress(0.42));
         let mut updated = article();
@@ -910,6 +953,38 @@ mod tests {
         assert_eq!(pane.update(Msg::Back), Effect::Fullscreen(false));
         assert_eq!(pane.update(Msg::Scroll), Effect::ScrollTo(0.74));
         assert!(!pane.loading);
+    }
+
+    #[test]
+    fn resume_keeps_the_feed_and_extracted_document_separate() {
+        let mut pane = Reading::default();
+        pane.open(article());
+        let feed = ReadingPosition {
+            progress: 0.4,
+            ..Default::default()
+        };
+        let full = ReadingPosition {
+            paged: true,
+            anchor: Some(625),
+            progress: 0.7,
+        };
+        pane.resume(Some(feed), Some(full));
+        assert_eq!(pane.position(), (false, feed));
+        assert!(pane.full.is_none() && !pane.loading);
+        pane.update(Msg::FullText);
+        assert!(pane.extracted(
+            "sample",
+            Ok(Document {
+                blocks: vec![Block::Quote("Full text".into())]
+            })
+        ));
+        assert_eq!(pane.position().1.anchor, full.anchor);
+        assert!(pane.paged && !pane.book);
+        pane.update(Msg::FullText);
+        assert_eq!(pane.position(), (false, feed));
+        pane.update(Msg::Pages);
+        assert_eq!(pane.position().1.anchor, None);
+        assert_eq!(pane.position().1.progress, 0.4);
     }
 
     #[test]

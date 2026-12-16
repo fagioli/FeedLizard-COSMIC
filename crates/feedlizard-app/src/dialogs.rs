@@ -3,6 +3,7 @@
 mod library;
 mod nostr;
 mod preferences;
+mod topics;
 mod welcome;
 
 use crate::{
@@ -58,6 +59,8 @@ pub enum Msg {
     ChooseFolder(usize),
     DeleteFolder,
     RefreshFeed,
+    Topic(Option<&'static str>),
+    TopicScroll(f32),
     PickFeed(usize),
     ChooseCandidate(usize),
     Library,
@@ -147,7 +150,11 @@ fn sheet<'a>(
         .title(title)
         .width(504.0)
         .max_height(height)
-        .control(w::scrollable(w::container(content).width(Fill).padding([2, 8])).height(Fill))
+        .control(
+            w::scrollable(w::container(content).width(Fill).padding([2, 8]))
+                .id("dialog-scroll")
+                .height(Fill),
+        )
         .secondary_action(button::standard("Cancel").on_press(Msg::Close))
 }
 
@@ -260,6 +267,8 @@ impl Dialogs {
             | Msg::Unsubscribe(_)
             | Msg::MarkRead(_)
             | Msg::UnstarAll
+            | Msg::Topic(_)
+            | Msg::TopicScroll(_)
             | Msg::PickFeed(_)
             | Msg::ChooseFolder(_)
             | Msg::DeleteFolder

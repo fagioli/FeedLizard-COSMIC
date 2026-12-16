@@ -294,6 +294,25 @@ impl Layout {
         self.index = page_at(&self.starts, self.anchor) / self.step() * self.step();
     }
 
+    pub(super) fn saved_anchor(&self) -> Option<u32> {
+        // A scroll-to-page switch hasn't established a text offset until
+        // the first turn. Preserve its proportion through future reflows.
+        if self.target.is_none() {
+            self.anchor.try_into().ok()
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn restore(&mut self, anchor: Option<u32>, progress: f32) {
+        if let Some(anchor) = anchor {
+            self.target = None;
+            self.anchor = anchor as usize;
+        } else {
+            self.seek(progress);
+        }
+    }
+
     pub(super) fn seek(&mut self, progress: f32) {
         self.wheel = Wheel::default();
         self.target = Some(progress);

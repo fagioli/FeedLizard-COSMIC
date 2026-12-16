@@ -1,10 +1,14 @@
 use feedlizard_storage::{
     ArticleListItem, ArticleScope, FeedRecord, FolderRecord, FullArticle, Library, LibraryStats,
-    PageCursor,
+    PageCursor, ReadingPosition,
 };
 use std::{
     path::PathBuf,
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
     thread,
     time::Duration,
 };
@@ -38,21 +42,46 @@ pub enum Command {
     LoadMore(OwnedScope, PageCursor),
     Search(String),
     OpenArticle(String),
+    SavePosition {
+        id: String,
+        full_text: bool,
+        position: ReadingPosition,
+    },
     RefreshArticleState(String),
-    SetRead { id: String, read: bool },
-    SetStarred { id: String, starred: bool },
+    ToggleRead(String),
+    ToggleStar(String),
+    SetRead {
+        id: String,
+        read: bool,
+    },
+    SetStarred {
+        id: String,
+        starred: bool,
+    },
     UnstarAll,
     MarkAllRead(OwnedScope),
     OpenFile(PathBuf),
-    ImportFeedDocument { url: String, document: String },
+    ImportFeedDocument {
+        url: String,
+        document: String,
+    },
     ImportOpml(PathBuf),
     ExportOpml(PathBuf),
     CreateFolder(String),
-    RenameFolder { id: i64, name: String },
+    RenameFolder {
+        id: i64,
+        name: String,
+    },
     DeleteFolder(i64),
-    RenameFeed { id: String, name: Option<String> },
+    RenameFeed {
+        id: String,
+        name: Option<String>,
+    },
     RemoveFeed(String),
-    MoveFeed { id: String, folder_id: Option<i64> },
+    MoveFeed {
+        id: String,
+        folder_id: Option<i64>,
+    },
 }
 
 #[derive(Debug)]
@@ -73,7 +102,12 @@ pub enum Event {
         query: String,
         items: Vec<ArticleListItem>,
     },
-    Article(Box<FullArticle>),
+    Article {
+        article: Box<FullArticle>,
+        feed: Option<ReadingPosition>,
+        full: Option<ReadingPosition>,
+    },
+    PositionSaved,
     ArticleState(Box<FullArticle>),
     ReadChanged {
         id: String,
@@ -96,30 +130,31 @@ pub enum Event {
 // commands already accepted by the storage thread can finish in order.
 pub struct Worker {
     sender: Option<Sender<Command>>,
-    finished: Receiver<()>,
+    closing: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
 }
 
 impl Worker {
     pub fn start(database_path: PathBuf) -> (Self, mailbox::UnboundedReceiver<Event>) {
         let (command_sender, command_receiver) = mpsc::channel();
         let (event_sender, event_receiver) = mailbox::unbounded_channel();
-        let (done, finished) = mpsc::channel();
+        let closing = Arc::new(AtomicBool::new(false));
+        let stop = closing.clone();
         let startup_errors = event_sender.clone();
-        if let Err(error) = thread::Builder::new()
+        let thread = thread::Builder::new()
             .name("feedlizard-storage".into())
-            .spawn(move || {
-                run(database_path, command_receiver, event_sender);
-                let _ = done.send(());
+            .spawn(move || run(database_path, command_receiver, event_sender, stop))
+            .map_err(|error| {
+                let _ = startup_errors.send(Event::Error(format!(
+                    "Could not start the storage worker. {error}"
+                )));
             })
-        {
-            let _ = startup_errors.send(Event::Error(format!(
-                "Could not start the storage worker. {error}"
-            )));
-        }
+            .ok();
         (
             Self {
                 sender: Some(command_sender),
-                finished,
+                closing,
+                thread,
             },
             event_receiver,
         )
@@ -134,13 +169,13 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
+        self.closing.store(true, Ordering::Release);
         drop(self.sender.take());
-        // Allow SQLite's five-second busy timeout plus a little time to
-        // commit and close. A blocked file import must not hang shutdown.
-        if let Err(mpsc::RecvTimeoutError::Timeout) =
-            self.finished.recv_timeout(Duration::from_secs(6))
+        // A query or a lock wait must never cost a later queued mutation.
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
         {
-            eprintln!("Timed out waiting for FeedLizard to finish saving the library.");
+            eprintln!("FeedLizard storage worker stopped unexpectedly.");
         }
     }
 }
@@ -148,6 +183,12 @@ impl Drop for Worker {
 fn read_document(path: &std::path::Path) -> Result<String, String> {
     use std::io::Read;
     let limit = feedlizard_core::parser::MAX_DOCUMENT_BYTES;
+    if !path.is_file() {
+        return Err(format!(
+            "Choose a regular file to import. {}",
+            path.display()
+        ));
+    }
     let mut document = String::new();
     std::fs::File::open(path)
         .and_then(|file| file.take(limit as u64 + 1).read_to_string(&mut document))
@@ -162,6 +203,7 @@ fn run(
     database_path: PathBuf,
     commands: Receiver<Command>,
     events: mailbox::UnboundedSender<Event>,
+    closing: Arc<AtomicBool>,
 ) {
     let mut library = match Library::open(database_path) {
         Ok(library) => library,
@@ -170,7 +212,46 @@ fn run(
             return;
         }
     };
-    while let Ok(command) = commands.recv() {
+    let mut pending = None;
+    while let Some(mut command) = pending.take().or_else(|| commands.recv().ok()) {
+        if closing.load(Ordering::Acquire)
+            && matches!(
+                command,
+                Command::LoadNavigation
+                    | Command::LoadArticles(_)
+                    | Command::LoadMore(..)
+                    | Command::Search(_)
+                    | Command::OpenArticle(_)
+                    | Command::RefreshArticleState(_)
+            )
+        {
+            continue;
+        }
+        // Combine frequent scroll callbacks, flushing on idle, a different
+        // action, channel close, or at least twice a second while moving.
+        if let Command::SavePosition {
+            id,
+            full_text,
+            position,
+        } = &mut command
+            && !position.paged
+        {
+            let start = std::time::Instant::now();
+            while start.elapsed() < Duration::from_millis(450) {
+                match commands.recv_timeout(Duration::from_millis(50)) {
+                    Ok(Command::SavePosition {
+                        id: next,
+                        full_text: source,
+                        position: pos,
+                    }) if *id == next && *full_text == source && !pos.paged => *position = pos,
+                    Ok(other) => {
+                        pending = Some(other);
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
         let result = handle(&mut library, command);
         match result {
             Ok(event) => {
@@ -226,11 +307,37 @@ fn handle(library: &mut Library, command: Command) -> Result<Event, String> {
             .map(Box::new)
             .map(Event::ArticleState)
             .map_err(|error| error.to_string()),
-        Command::OpenArticle(id) => library
-            .full_article(&id)
-            .map(Box::new)
-            .map(Event::Article)
-            .map_err(|error| error.to_string()),
+        Command::OpenArticle(id) => Ok(Event::Article {
+            article: Box::new(library.full_article(&id).map_err(|e| e.to_string())?),
+            feed: library
+                .reading_position(&id, false)
+                .map_err(|e| e.to_string())?,
+            full: library
+                .reading_position(&id, true)
+                .map_err(|e| e.to_string())?,
+        }),
+        Command::SavePosition {
+            id,
+            full_text,
+            position,
+        } => {
+            library
+                .save_reading_position(&id, full_text, position)
+                .map_err(|e| e.to_string())?;
+            Ok(Event::PositionSaved)
+        }
+        Command::ToggleRead(id) => {
+            let read = library
+                .toggle_article_read(&id, unix_now())
+                .map_err(|error| error.to_string())?;
+            Ok(Event::ReadChanged { id, read })
+        }
+        Command::ToggleStar(id) => {
+            let starred = library
+                .toggle_article_starred(&id, unix_now())
+                .map_err(|error| error.to_string())?;
+            Ok(Event::StarredChanged { id, starred })
+        }
         Command::SetRead { id, read } => {
             library
                 .mark_article_read(&id, read, unix_now())
@@ -284,10 +391,9 @@ fn handle(library: &mut Library, command: Command) -> Result<Event, String> {
             import_opml(library, &input)
         }
         Command::ExportOpml(path) => {
-            let output = library
-                .export_opml_now()
+            library
+                .export_backup(&path)
                 .map_err(|error| error.to_string())?;
-            std::fs::write(path, output).map_err(|error| error.to_string())?;
             Ok(Event::Notice("OPML export complete".into()))
         }
         Command::CreateFolder(name) => {
@@ -335,13 +441,25 @@ fn import_opml(library: &mut Library, input: &str) -> Result<Event, String> {
     let stats = library
         .import_opml(input, unix_now())
         .map_err(|error| error.to_string())?;
-    Ok(Event::Notice(format!(
+    if stats.feeds_added == 0 && stats.duplicates == 0 && stats.failed_entries > 0 {
+        return Err(
+            "No subscriptions were imported. Check the feed addresses in the OPML file.".into(),
+        );
+    }
+    let mut message = format!(
         "Imported {} feed{} and {} folder{}",
         stats.feeds_added,
         if stats.feeds_added == 1 { "" } else { "s" },
         stats.folders_created,
         if stats.folders_created == 1 { "" } else { "s" }
-    )))
+    );
+    if stats.duplicates > 0 {
+        message.push_str(&format!(" · {} already present", stats.duplicates));
+    }
+    if stats.failed_entries > 0 {
+        message.push_str(&format!(" · {} invalid", stats.failed_entries));
+    }
+    Ok(Event::Notice(message))
 }
 
 fn unix_now() -> i64 {
@@ -356,24 +474,98 @@ mod tests {
     use super::*;
 
     #[test]
+    fn invalid_imports_are_reported_instead_of_silently_skipped() {
+        let mut library = Library::open(":memory:").unwrap();
+        let bad = "<outline type='rss' text='Missing URL'/>";
+        assert!(import_opml(&mut library, &format!("<opml><body>{bad}</body></opml>")).is_err());
+        let mixed =
+            format!("<opml><body>{bad}<outline xmlUrl='https://example.org/feed'/></body></opml>");
+        let Event::Notice(msg) = import_opml(&mut library, &mixed).unwrap() else {
+            panic!()
+        };
+        assert!(msg.contains("1 invalid"), "{msg}");
+        assert_eq!(library.list_feeds().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn empty_export_is_rejected_before_opening_the_destination() {
+        let mut library = Library::open(":memory:").unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "feedlizard-export-{}-{}",
+            std::process::id(),
+            unix_now()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("existing.opml");
+        std::fs::write(&path, "previous backup").unwrap();
+        let result = handle(&mut library, Command::ExportOpml(path.clone()));
+        let contents = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(result.is_err());
+        assert_eq!(contents, "previous backup");
+    }
+
+    #[test]
     fn shutdown_drains_queued_writes_before_returning() {
-        let (worker, mut events) = Worker::start(":memory:".into());
+        let directory = tempfile::tempdir().unwrap();
+        let db = directory.path().join("reader.db");
+        let id = {
+            let mut library = Library::open(&db).unwrap();
+            library
+                .ingest_document(
+                    "https://example.org/feed",
+                    include_str!("../../../fixtures/compatibility/json-feed.json"),
+                    1,
+                )
+                .unwrap();
+            library
+                .article_page(ArticleScope::Library, 1, None)
+                .unwrap()
+                .items
+                .remove(0)
+                .stable_id
+        };
+        let (worker, mut events) = Worker::start(db.clone());
         worker.send(Command::CreateFolder("Linux".into()));
         worker.send(Command::LoadNavigation);
-        drop(worker);
-
-        // No polling or sleeps. The write and subsequent read must both
-        // have completed and the worker must have closed its event stream.
-        assert!(matches!(events.try_recv(), Ok(Event::Notice(_))));
-        let Event::Navigation { folders, .. } = events.try_recv().unwrap() else {
+        assert!(matches!(events.blocking_recv(), Some(Event::Notice(_))));
+        let Some(Event::Navigation { folders, .. }) = events.blocking_recv() else {
             panic!("expected the updated library");
         };
         assert_eq!(folders.len(), 1);
         assert_eq!(folders[0].name, "Linux");
-        assert!(matches!(
-            events.try_recv(),
-            Err(mailbox::error::TryRecvError::Disconnected)
-        ));
+        worker.send(Command::SetRead {
+            id: id.clone(),
+            read: true,
+        });
+        worker.send(Command::LoadNavigation);
+        worker.send(Command::SetStarred {
+            id: id.clone(),
+            starred: true,
+        });
+        for progress in [0.1, 0.4, 0.8] {
+            worker.send(Command::SavePosition {
+                id: id.clone(),
+                full_text: false,
+                position: ReadingPosition {
+                    progress,
+                    ..Default::default()
+                },
+            });
+        }
+        drop(worker);
+        let library = Library::open(&db).unwrap();
+        let article = library.full_article(&id).unwrap();
+        assert!(article.is_read && article.is_starred);
+        assert_eq!(
+            library
+                .reading_position(&id, false)
+                .unwrap()
+                .unwrap()
+                .progress,
+            0.8
+        );
+        assert!(events.is_closed());
     }
 
     #[test]

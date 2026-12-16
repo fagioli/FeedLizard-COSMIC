@@ -37,7 +37,7 @@ fn date(seconds: i64) -> String {
         .ok()
         .map(|t| {
             t.to_zoned_datetime(jiff::tz::TimeZone::system())
-                .strftime("%b %-d, %Y · %-I:%M %p")
+                .strftime("%b %-d, %Y · %-I:%M:%S %p")
                 .to_string()
         })
         .unwrap_or_else(|| "Unknown date".into())
@@ -84,6 +84,7 @@ fn history(snapshots: &[SnapshotSummary], older: bool) -> Element<'static, Msg> 
             .push(w::icon::from_name("go-next-symbolic").size(16));
         list = list.push(
             button::custom(row)
+                .class(super::welcome::action_style(false))
                 .name(name)
                 .description(summary)
                 .width(Fill)
@@ -105,12 +106,13 @@ fn history(snapshots: &[SnapshotSummary], older: bool) -> Element<'static, Msg> 
 
 impl Backup {
     pub(super) fn view(&self) -> Element<'_, Msg> {
+        let relay_count = crate::nostr_worker::DEFAULT_RELAYS.len();
         match self {
             Self::Waiting(label) => w::dialog().title("Nostr Backup").body(*label)
                 .secondary_action(close()).width(400.0).into(),
             Self::Setup => {
                 let body = w::Column::new().spacing(14)
-                    .push(text::body("Keep an encrypted copy of your feeds, folders and custom names on independent Nostr relays."))
+                    .push(text::body(format!("Send an encrypted copy of your feeds, folders and custom names to {relay_count} Nostr relays.")))
                     .push(text::body("A dedicated key keeps backups separate from your public identity. Relays can see your public key, the backup time and the event size."))
                     .push(button::suggested("Generate New Key").on_press(Msg::Generate))
                     .push(button::standard("Use Existing Key").on_press(Msg::Existing));
@@ -150,7 +152,7 @@ impl Backup {
                 let body = w::Column::new().spacing(12)
                     .push(text::heading("Backup identity"))
                     .push(text::caption(public.as_str()).wrapping(Wrapping::WordOrGlyph))
-                    .push(text::body("Backups are manual. Only subscriptions, folders and custom names are included. Keep your own copy since relays may remove older backups."))
+                    .push(text::body(format!("Each manual backup sends encrypted subscriptions, folders and custom names to {relay_count} relays. Keep your own copy since relays may remove older backups.")))
                     .push(button::standard("Restore from Nostr…").on_press(Msg::Restore))
                     .push(button::text("Remove Key…").on_press(Msg::RemoveKey));
                 sheet("Nostr Backup", body, 420.0).secondary_action(close())
@@ -162,7 +164,7 @@ impl Backup {
                     .push(text::heading(date.as_str()))
                     .push(text::body(format!("{} · {}", count(*subscriptions, "feed"), count(*folders, "folder"))))
                     .push(text::heading(format!("{} to add · {duplicates} already present", count(*added, "feed"))))
-                    .push(text::body("Restore merges subscriptions, folders and custom names. Feeds that exist only on this device stay in your library."));
+                    .push(text::body("Restore adds missing feeds with their folders and custom names. Your existing subscriptions stay unchanged."));
                 sheet("Restore this backup?", body, 340.0).primary_action(submit("Restore", true)).into()
             }
             Self::Remove => w::dialog().title("Remove Nostr key?")
@@ -307,17 +309,10 @@ impl Dialogs {
                 None
             }
             NostrEvent::BackupComplete { successful, failed } => {
-                let message = match (successful, failed) {
-                    (0, _) => "No relay accepted the backup. Try again later.".into(),
-                    (_, 0) => format!(
-                        "Encrypted backup accepted by {}",
-                        count(successful, "relay")
-                    ),
-                    _ => format!(
-                        "{} accepted your backup · {failed} failed",
-                        count(successful, "relay")
-                    ),
-                };
+                let message = format!(
+                    "{successful} of {} relays confirmed the encrypted backup",
+                    successful + failed
+                );
                 effects.push(Effect::Toast(message));
                 None
             }

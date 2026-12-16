@@ -451,12 +451,12 @@ fn persist_result(
             }
         }
         FetchTaskResult::Error(error, fetch_duration) => {
-            let category = format!("{:?}", error.kind).to_ascii_lowercase();
-            let metadata = failure_metadata(attempted_at, error.status, &category);
-            let _ = library.record_refresh(&feed.stable_id, &metadata);
             let state = if error.kind == NetworkErrorKind::Cancelled {
                 RefreshState::Cancelled
             } else {
+                let category = format!("{:?}", error.kind).to_ascii_lowercase();
+                let metadata = failure_metadata(attempted_at, error.status, &category);
+                let _ = library.record_refresh(&feed.stable_id, &metadata);
                 RefreshState::Failed
             };
             result(
