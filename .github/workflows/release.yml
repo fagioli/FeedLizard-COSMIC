@@ -58,10 +58,10 @@ jobs:
           VERSION: ${{ needs.metadata.outputs.version }}
         run: |
           set -eu
-          test "$(git rev-parse HEAD)" = "b2deac6107b42d9d3dd512d165c6b85d344caa23"
+          test "$(git -c safe.directory="$PWD" rev-parse HEAD)" = "b2deac6107b42d9d3dd512d165c6b85d344caa23"
           test "$(uname -m)" = "$ARCH"
           work=$(mktemp -d)
-          xvfb-run -a flatpak-builder --repo="$work/repo" --disable-rofiles-fuse --subject="Built from $(git rev-parse HEAD)" --force-clean --default-branch=release --arch="$ARCH" --state-dir "$work/state" "$work/app" flatpak/io.github.feedlizard.FeedLizard.yml
+          xvfb-run -a flatpak-builder --repo="$work/repo" --disable-rofiles-fuse --subject="Built from $(git -c safe.directory="$PWD" rev-parse HEAD)" --force-clean --default-branch=release --arch="$ARCH" --state-dir "$work/state" "$work/app" flatpak/io.github.feedlizard.FeedLizard.yml
           flatpak build-bundle --arch="$ARCH" --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo "$work/repo" "FeedLizard-$VERSION-$ARCH.flatpak" io.github.feedlizard.FeedLizard release
       - name: Upload release bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
