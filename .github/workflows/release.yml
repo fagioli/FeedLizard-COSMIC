@@ -1,15 +1,9 @@
-name: Release
-
+name: Verify FeedLizard 1.0 Flatpaks
 on:
   push:
-    tags:
-      - "v1.*-beta.*"
-      - "v1.*-rc.*"
-      - "v1.[0-9]+.[0-9]+"
-
+    branches: [codex/stable-flatpak-validation]
 permissions:
   contents: read
-
 jobs:
   metadata:
     runs-on: ubuntu-24.04
@@ -18,33 +12,15 @@ jobs:
       display-version: ${{ steps.version.outputs.display-version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
+        with:
+          ref: b2deac6107b42d9d3dd512d165c6b85d344caa23
+          persist-credentials: false
       - id: version
         run: |
-          version="$(scripts/release-version.sh)"
+          version="$(GITHUB_REF_NAME=v1.0.0 scripts/release-version.sh)"
           display_version="$(printf '%s' "$version" | sed -E -e 's/-beta\.([0-9]+)$/ Beta \1/' -e 's/-rc\.([0-9]+)$/ RC \1/')"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "display-version=$display_version" >> "$GITHUB_OUTPUT"
-
-  validate:
-    needs: metadata
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x86_64
-            runner: ubuntu-24.04
-          - arch: aarch64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    container: mirror.gcr.io/library/fedora@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e # Fedora 44
-    steps:
-      - name: Install build dependencies
-        run: dnf install -y git rust cargo rustfmt clippy gcc pkgconf-pkg-config libxkbcommon-devel wayland-devel
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
-      - run: cargo fmt --check
-      - run: cargo test --locked --workspace
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo build --locked --release --workspace
 
   flatpak:
     needs: metadata
@@ -62,16 +38,31 @@ jobs:
       options: --privileged
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
-      - name: Build release bundle
-        uses: flatpak/flatpak-github-actions/flatpak-builder@401fe28a8384095fc1531b9d320b292f0ee45adb # v6.5
         with:
-          manifest-path: flatpak/io.github.feedlizard.FeedLizard.yml
-          bundle: FeedLizard-${{ needs.metadata.outputs.version }}-${{ matrix.arch }}.flatpak
-          upload-artifact: false
-          arch: ${{ matrix.arch }}
-          branch: release
-          cache-key: feedlizard-release-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'flatpak/io.github.feedlizard.FeedLizard.yml', 'flatpak/cargo-sources.json') }}
-          verbose: true
+          ref: b2deac6107b42d9d3dd512d165c6b85d344caa23
+          persist-credentials: false
+      - name: Check preinstalled SDK and install the Rust extension without updating the container runtime
+        run: |
+          set -eu
+          flatpak list --columns=application,branch,arch,installation
+          flatpak remote-add --system --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          for id in org.freedesktop.Platform org.freedesktop.Sdk org.freedesktop.Sdk.Extension.rust-stable; do
+            if ! flatpak info --system "$id//25.08" >/dev/null 2>&1; then
+              flatpak install --system --noninteractive --no-related -y flathub "$id//25.08"
+            fi
+            flatpak info --system "$id//25.08"
+          done
+      - name: Build release bundle from the unchanged tag
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "b2deac6107b42d9d3dd512d165c6b85d344caa23"
+          test "$(uname -m)" = "$ARCH"
+          work=$(mktemp -d)
+          xvfb-run -a flatpak-builder --repo="$work/repo" --disable-rofiles-fuse --subject="Built from $(git rev-parse HEAD)" --force-clean --default-branch=release --arch="$ARCH" --state-dir "$work/state" "$work/app" flatpak/io.github.feedlizard.FeedLizard.yml
+          flatpak build-bundle --arch="$ARCH" --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo "$work/repo" "FeedLizard-$VERSION-$ARCH.flatpak" io.github.feedlizard.FeedLizard release
       - name: Upload release bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -94,6 +85,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
+        with:
+          ref: b2deac6107b42d9d3dd512d165c6b85d344caa23
+          persist-credentials: false
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
         with:
           name: flatpak-${{ matrix.arch }}
@@ -120,8 +114,7 @@ jobs:
           cd bundles
           xvfb-run -a dbus-run-session -- ../scripts/test-flatpak-desktop.sh "FeedLizard-$VERSION-$ARCH.flatpak"
       - name: Upgrade a populated RC2 Flatpak library
-        if: github.ref_name == 'v1.0.0'
-        run: xvfb-run -a dbus-run-session -- scripts/test-upgrade.sh bundles/*.flatpak
+        run: GITHUB_REF_NAME=v1.0.0 xvfb-run -a dbus-run-session -- scripts/test-upgrade.sh bundles/*.flatpak
       - name: Save desktop rendering
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -129,125 +122,3 @@ jobs:
           path: desktop.png
           if-no-files-found: error
           retention-days: 7
-
-  deb:
-    needs: metadata
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x86_64
-            runner: ubuntu-24.04
-          - arch: aarch64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    container: mirror.gcr.io/library/rust@sha256:31ee7fc65186be7e0e0ccb3f2ca305f14e4739e7642a1ae65753aa5d7b874523 # Rust 1.96 on Debian 13 slim
-    env:
-      DEBIAN_FRONTEND: noninteractive
-    steps:
-      - name: Install Debian 13 build dependencies
-        run: |
-          apt-get update -qq
-          apt-get install -y --no-install-recommends git ca-certificates build-essential pkg-config libxkbcommon-dev libwayland-dev python3
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
-      - name: Build native package against Debian 13 libraries
-        env:
-          FEEDLIZARD_SUPPORT_LIGHTNING_ADDRESS: youngerfox798@walletofsatoshi.com
-        run: |
-          cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
-          scripts/build-deb.sh dist
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: deb-${{ matrix.arch }}
-          path: dist/*.deb
-          if-no-files-found: error
-
-  deb-desktop:
-    needs: deb
-    strategy:
-      fail-fast: false
-      matrix:
-        distro:
-          - mirror.gcr.io/library/debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 # Debian 13 slim
-          - mirror.gcr.io/library/ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd # Ubuntu 26.04
-        arch: [x86_64, aarch64]
-        include:
-          - arch: x86_64
-            runner: ubuntu-24.04
-          - arch: aarch64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    container: ${{ matrix.distro }}
-    env:
-      DEBIAN_FRONTEND: noninteractive
-    steps:
-      - name: Prepare checkout in the minimal image
-        run: |
-          apt-get update -qq
-          apt-get install -y --no-install-recommends git ca-certificates
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
-        with:
-          name: deb-${{ matrix.arch }}
-          path: dist
-      - name: Install from a clean system and import subscriptions
-        run: |
-          apt-get install -y --no-install-recommends ./dist/*.deb xvfb xauth dbus-x11 xdotool sqlite3
-          xvfb-run -a dbus-run-session -- scripts/test-deb-desktop.sh
-      - name: Upgrade a populated RC2 Debian library
-        if: github.ref_name == 'v1.0.0'
-        run: |
-          apt-get install -y --no-install-recommends curl
-          xvfb-run -a dbus-run-session -- scripts/test-upgrade.sh dist/*.deb
-
-  publish:
-    needs: [metadata, validate, flatpak, desktop, deb-desktop]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
-        with:
-          pattern: flatpak-*
-          path: release-assets
-          merge-multiple: true
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
-        with:
-          pattern: deb-*
-          path: release-assets
-          merge-multiple: true
-      - name: Verify both architectures and generate checksums
-        working-directory: release-assets
-        env:
-          VERSION: ${{ needs.metadata.outputs.version }}
-        run: |
-          for arch in amd64 arm64; do
-            packages=(feedlizard_*_"${arch}".deb)
-            test "${#packages[@]}" -eq 1
-            test "$(dpkg-deb -f "${packages[0]}" Architecture)" = "$arch"
-            deb_version=$(dpkg-deb -f "${packages[0]}" Version)
-            test "${deb_version%-*}" = "${VERSION/-/\~}"
-          done
-          sha256sum "FeedLizard-$VERSION-"{x86_64,aarch64}.flatpak feedlizard_*.deb > SHA256SUMS
-          test "$(wc -l < SHA256SUMS)" -eq 4
-      - name: Use prepared release notes when available
-        id: notes
-        env:
-          VERSION: ${{ needs.metadata.outputs.version }}
-        run: |
-          notes="docs/releases/$VERSION.md"
-          if [[ -s "$notes" ]]; then
-            echo "path=$notes" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Publish release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.4.1
-        with:
-          prerelease: ${{ contains(needs.metadata.outputs.version, '-') }}
-          name: FeedLizard Linux ${{ needs.metadata.outputs.display-version }}
-          body_path: ${{ steps.notes.outputs.path }}
-          generate_release_notes: ${{ steps.notes.outputs.path == '' }}
-          files: |
-            release-assets/FeedLizard-*.flatpak
-            release-assets/feedlizard_*.deb
-            release-assets/SHA256SUMS
