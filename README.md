@@ -12,14 +12,14 @@ the feed excerpt and the full article.
 Your library lives on your computer. There’s no account to create, no advertising
 and no telemetry.
 
-## Install FeedLizard 1.0 RC2
+## Install FeedLizard 1.0
 
 **Upgrading or building from source?** Quit FeedLizard and
 [back up your library folder](docs/DISTRIBUTION.md#repository-retention-and-rollback)
-before the first launch. RC2 uses the same database format as RC1 (schema 5).
+before the first launch. Version 1.0 uses the same database format as RC1 and RC2 (schema 5).
 Beta 4 and earlier need the original backup to reopen your library.
 
-[Download RC2 from GitHub Releases](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.0.0-rc.2).
+[Download FeedLizard 1.0 from GitHub Releases](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.0.0).
 Choose one package for your computer. For most desktops, start with the Flatpak.
 
 | Processor | Flatpak | Debian 13 or Ubuntu 26.04 |

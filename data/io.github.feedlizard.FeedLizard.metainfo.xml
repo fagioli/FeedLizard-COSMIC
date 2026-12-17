@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>io.github.feedlizard.FeedLizard</id>
   <name>FeedLizard</name>
-  <summary>A fast, local-first feed reader</summary>
+  <summary>Follow RSS, Atom and JSON feeds and read articles offline</summary>
   <developer id="io.github.feedlizard">
     <name>FeedLizard Project</name>
   </developer>
@@ -21,36 +21,23 @@
     <binary>feedlizard</binary>
   </provides>
   <content_rating type="oars-1.1"/>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Browse subscriptions and read a saved article side by side</caption>
+      <image width="1440" height="900">https://raw.githubusercontent.com/fagioli/FeedLizard-COSMIC/v1.0.0-rc.2/docs/screenshots/feedlizard-library.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Read articles with the light theme</caption>
+      <image width="1440" height="900">https://raw.githubusercontent.com/fagioli/FeedLizard-COSMIC/v1.0.0-rc.2/docs/screenshots/feedlizard-light.png</image>
+    </screenshot>
+  </screenshots>
   <releases>
-    <release version="1.0.0-rc.2" date="2026-12-16" type="development">
+    <release version="1.0.0" date="2026-12-17" type="stable">
       <description>
-        <p>Open FeedLizard, Unread or a folder from the COSMIC panel to restore a minimized reader and use keyboard shortcuts right away. Refresh keeps the reader in the background.</p>
-        <p>Update both the reader and the applet. RC2 uses the same library format as RC1. If you are upgrading from a beta, back up your library folder first.</p>
+        <p>Browse 324 feeds across 21 topics, save articles for offline reading and pick up where you left off in Scroll or Pages.</p>
+        <p>Import and export OPML subscriptions or back them up with Nostr. The optional COSMIC panel applet shows your unread count and opens folders.</p>
+        <p>Back up your library folder before upgrading from a beta. Version 1.0 uses the same library format as RC1 and RC2.</p>
       </description>
-    </release>
-    <release version="1.0.0-rc.1" date="2026-12-15" type="development">
-      <description>
-        <p>Before opening RC1, quit FeedLizard and copy your library folder somewhere safe. Beta 4 and earlier cannot open the upgraded library.</p>
-        <p>Resume a story where you left off in Scroll or Pages. Discover Feeds now includes 324 feeds across 21 topics.</p>
-        <p>Large libraries load unread counts faster. Pending changes finish saving when you quit, and failed OPML exports preserve the previous backup.</p>
-        <p>Manual encrypted Nostr backups now use five relays and show how many confirmed receipt.</p>
-      </description>
-    </release>
-    <release version="1.0.0-beta.4" date="2026-12-12" type="development">
-      <description>
-        <p>Before upgrading, quit FeedLizard and back up your library folder. Beta 4 upgrades the library on first launch. Earlier versions cannot open it after the upgrade.</p>
-        <p>FeedLizard has a new lizard icon. The COSMIC panel badge stays centered, and a shortcut to a deleted folder can no longer open a different folder.</p>
-        <p>This update fixes a crash when quitting on Wayland and gives pending library changes time to save. A failed subscription no longer interrupts an ongoing refresh.</p>
-      </description>
-    </release>
-    <release version="1.0.0-beta.3" date="2026-12-11" type="development">
-      <description>
-        <p>The Debian package now includes an optional COSMIC panel applet with live unread counts, folder shortcuts and a refresh button.</p>
-        <p>This release improves page turning, article layout and keyboard navigation. It also fixes issues when refreshing feeds while you read or unsubscribe.</p>
-      </description>
-    </release>
-    <release version="1.0.0-beta.2" date="2026-12-11" type="development">
-      <description><p>First native COSMIC beta with an adaptive library, offline reading, and three reading modes.</p></description>
     </release>
   </releases>
 </component>

@@ -211,7 +211,7 @@ when you upgrade. Each format has its own library.
 If you set `FEEDLIZARD_DB_PATH`, back up that file and any accompanying
 `-wal` and `-shm` files instead.
 
-RC1 and RC2 use schema 5. Upgrading from RC1 keeps that format.
+FeedLizard 1.0, RC1 and RC2 use schema 5. Upgrading from either release candidate keeps that format.
 Opening a beta library upgrades it to schema 5 on first launch.
 It adds local reading positions and an index for unread counts. Beta 4 opens
 schema 4 and cannot read schema 5. To downgrade, quit FeedLizard, set the
