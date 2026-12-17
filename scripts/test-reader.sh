@@ -67,6 +67,22 @@ xdotool key Escape
 stop
 
 start --starred
+# Exercise the same host-to-reader bus that the optional COSMIC applet uses.
+# The historical upgrade fixture only checks library state.
+if [[ -n ${panel_service:-} ]]; then
+    panel_call() {
+        dbus-send --session --print-reply --reply-timeout=3000 --dest="$panel_service" \
+            /io/github/feedlizard/FeedLizard/Integration \
+            "io.github.feedlizard.FeedLizard.Integration1.$1"
+    }
+    for attempt in {1..40}; do
+        if panel_call GetUnreadState 2>/dev/null | grep -q protocol_version; then break; fi
+        sleep 0.25
+    done
+    panel_call GetUnreadState | grep -q protocol_version
+    panel_call OpenFeedLizard >/dev/null
+    echo "Panel methods passed for $panel_service"
+fi
 expect_sql "SELECT is_read || is_starred $story" 11
 expect_sql 'PRAGMA integrity_check' ok
 stop

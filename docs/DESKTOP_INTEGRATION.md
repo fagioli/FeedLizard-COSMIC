@@ -11,7 +11,7 @@ desktop session.
 
 ```sh
 gdbus call --session \
-  --dest io.github.feedlizard.FeedLizard.Integration \
+  --dest io.github.fagioli.FeedLizard-COSMIC.Integration \
   --object-path /io/github/feedlizard/FeedLizard/Integration \
   --method io.github.feedlizard.FeedLizard.Integration1.GetUnreadState
 ```
@@ -40,7 +40,7 @@ integer. Use an ID from your own current snapshot when trying this command.
 
 ```sh
 gdbus call --session \
-  --dest io.github.feedlizard.FeedLizard.Integration \
+  --dest io.github.fagioli.FeedLizard-COSMIC.Integration \
   --object-path /io/github/feedlizard/FeedLizard/Integration \
   --method io.github.feedlizard.FeedLizard.Integration1.OpenFolder 2
 ```
@@ -49,7 +49,7 @@ gdbus call --session \
 
 | Property | Value |
 | --- | --- |
-| Bus name | `io.github.feedlizard.FeedLizard.Integration` |
+| Bus name | `io.github.fagioli.FeedLizard-COSMIC.Integration` |
 | Object path | `/io/github/feedlizard/FeedLizard/Integration` |
 | Interface | `io.github.feedlizard.FeedLizard.Integration1` |
 
@@ -115,7 +115,7 @@ or credentials.
 ## Launcher actions
 
 The separate desktop launcher uses the application ID
-`io.github.feedlizard.FeedLizard`. Run `feedlizard --unread`,
+`io.github.fagioli.FeedLizard-COSMIC`. Run `feedlizard --unread`,
 `feedlizard --starred` or `feedlizard --add-feed` to open a particular view.
 A second invocation forwards the request to an existing instance on the
 same session bus. Relative file paths are resolved by the invoking process.

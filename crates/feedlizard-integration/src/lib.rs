@@ -13,7 +13,10 @@ use tokio::sync::mpsc;
 #[cfg(feature = "service")]
 use zbus::{Connection, fdo, object_server::SignalEmitter};
 
-pub const SERVICE_NAME: &str = "io.github.feedlizard.FeedLizard.Integration";
+// Bus destinations follow the desktop ID. Object paths and interface
+// names are independent protocol identifiers and cannot contain a dash.
+pub const APP_ID: &str = "io.github.fagioli.FeedLizard-COSMIC";
+pub const SERVICE_NAME: &str = "io.github.fagioli.FeedLizard-COSMIC.Integration";
 pub const OBJECT_PATH: &str = "/io/github/feedlizard/FeedLizard/Integration";
 pub const INTERFACE_NAME: &str = "io.github.feedlizard.FeedLizard.Integration1";
 pub const SUMMARY_LIMIT: usize = 5;

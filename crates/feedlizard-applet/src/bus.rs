@@ -13,7 +13,7 @@ use tokio::{
 };
 use zbus::{Connection, Proxy, fdo};
 
-pub const APP_ID: &str = "io.github.feedlizard.FeedLizard";
+pub use feedlizard_integration::APP_ID;
 const DEADLINE: Duration = Duration::from_secs(5);
 const MAX_JSON: usize = 16 * 1024;
 

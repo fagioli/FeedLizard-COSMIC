@@ -25,7 +25,7 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08
       options: --privileged
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
@@ -46,14 +46,14 @@ jobs:
       - name: Build signed repository
         uses: flatpak/flatpak-github-actions/flatpak-builder@401fe28a8384095fc1531b9d320b292f0ee45adb # v6.5
         with:
-          manifest-path: flatpak/io.github.feedlizard.FeedLizard.yml
+          manifest-path: flatpak/io.github.fagioli.FeedLizard-COSMIC.yml
           build-bundle: false
           upload-artifact: false
           repo-dir: repository-${{ matrix.arch }}
           arch: ${{ matrix.arch }}
           branch: release
           gpg-sign: ${{ secrets.FLATPAK_GPG_KEY_ID }}
-          cache-key: feedlizard-signed-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'flatpak/io.github.feedlizard.FeedLizard.yml', 'flatpak/cargo-sources.json') }}
+          cache-key: feedlizard-signed-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'flatpak/io.github.fagioli.FeedLizard-COSMIC.yml', 'flatpak/cargo-sources.json') }}
       - name: Package repository shard
         run: tar -C repository-${{ matrix.arch }} -czf repository-${{ matrix.arch }}.tar.gz .
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -11,6 +11,10 @@ on:
       - "vendor/iced_winit/**"
       - "data/**"
       - "scripts/install-cosmic-assets.sh"
+      - "scripts/build-flatpak-ci.sh"
+      - "scripts/release-version.sh"
+      - "scripts/test-reader.sh"
+      - "scripts/test-flatpak-desktop.sh"
       - "THIRD_PARTY_NOTICES.md"
       - "flatpak/**"
       - ".github/workflows/flatpak.yml"
@@ -19,8 +23,7 @@ permissions:
   contents: read
 
 jobs:
-  validate:
-    name: ${{ matrix.arch }} manifest
+  flatpak:
     strategy:
       fail-fast: false
       matrix:
@@ -31,16 +34,59 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08
       options: --privileged
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
-      - name: Validate Flatpak build
-        uses: flatpak/flatpak-github-actions/flatpak-builder@401fe28a8384095fc1531b9d320b292f0ee45adb # v6.5
         with:
-          manifest-path: flatpak/io.github.feedlizard.FeedLizard.yml
-          build-bundle: false
-          arch: ${{ matrix.arch }}
-          branch: release
-          cache-key: feedlizard-flatpak-${{ matrix.arch }}-${{ github.sha }}
-          verbose: true
+          persist-credentials: false
+      - name: Build release bundle
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: scripts/build-flatpak-ci.sh
+      - name: Upload release bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: flatpak-${{ matrix.arch }}
+          path: FeedLizard-*-${{ matrix.arch }}.flatpak
+          if-no-files-found: error
+          retention-days: 7
+
+  desktop:
+    needs: flatpak
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          name: flatpak-${{ matrix.arch }}
+          path: bundles
+      - name: Install desktop test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y flatpak xdg-desktop-portal dbus-x11 xvfb xauth xdotool sqlite3 imagemagick
+          # The portal path forwarded to the sandbox uses /run/user/$UID.
+          XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export XDG_RUNTIME_DIR
+          if [[ ! -d "$XDG_RUNTIME_DIR" ]]; then
+            sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" "$XDG_RUNTIME_DIR"
+          fi
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive --no-related flathub org.freedesktop.Platform//26.08
+      - name: Test packaged desktop launch and persistence
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          VERSION=$(GITHUB_REF_NAME= scripts/release-version.sh)
+          cd bundles
+          xvfb-run -a dbus-run-session -- ../scripts/test-flatpak-desktop.sh "FeedLizard-$VERSION-$ARCH.flatpak"

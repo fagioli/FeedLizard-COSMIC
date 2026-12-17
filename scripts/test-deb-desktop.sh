@@ -9,22 +9,23 @@ export XDG_STATE_HOME="$work/state" XDG_RUNTIME_DIR="$work/runtime"
 mkdir -m700 "$XDG_RUNTIME_DIR"
 test -s /usr/share/feedlizard/icons/Cosmic/index.theme
 applet=/usr/bin/feedlizard-applet
-app=io.github.feedlizard.FeedLizard
-entry=/usr/share/applications/${app}Applet.desktop
+app=io.github.fagioli.FeedLizard-COSMIC
+panel=io.github.feedlizard.FeedLizardApplet
+entry=/usr/share/applications/$panel.desktop
 icons=/usr/share/icons/hicolor
 test -x "$applet"
 for file in "$applet" "$entry" \
-    "$icons/scalable/apps/$app.svg" "$icons/scalable/apps/${app}Applet.svg" \
-    "$icons/512x512/apps/$app.png" "$icons/512x512/apps/${app}Applet.png"; do
+    "$icons/scalable/apps/$app.svg" "$icons/scalable/apps/$panel.svg" \
+    "$icons/512x512/apps/$app.png" "$icons/512x512/apps/$panel.png"; do
     test -s "$file"
     test "$(dpkg-query -S "$file")" = "feedlizard: $file"
 done
-for id in "$app" "${app}Applet"; do
-    cmp "$scripts/../data/$app.svg" "$icons/scalable/apps/$id.svg"
-    cmp "$scripts/../data/$app.png" "$icons/512x512/apps/$id.png"
+for id in "$app" "$panel"; do
+    cmp "$scripts/../data/io.github.feedlizard.FeedLizard.svg" "$icons/scalable/apps/$id.svg"
+    cmp "$scripts/../data/io.github.feedlizard.FeedLizard.png" "$icons/512x512/apps/$id.png"
 done
 grep -Fxq "Icon=$app" "/usr/share/applications/$app.desktop"
-grep -Fxq "Icon=${app}Applet" "$entry"
+grep -Fxq "Icon=$panel" "$entry"
 grep -Fxq "Exec=\"$applet\"" "$entry"
 grep -Fxq 'X-CosmicApplet=true' "$entry"
 grep -Fxq 'X-HostWaylandDisplay=true' "$entry"
@@ -35,4 +36,5 @@ database="$XDG_DATA_HOME/feedlizard/library.sqlite3"
 launcher=(env LD_BIND_NOW=1 feedlizard)
 cold=(library.opml)
 warm=(atom.xml)
+panel_service="$app.Integration"
 source "$scripts/test-reader.sh"

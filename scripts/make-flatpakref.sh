@@ -13,7 +13,7 @@ gpg_key="$(base64 < "$public_key_file" | tr -d '\n')"
 
 {
   printf '[Flatpak Ref]\n'
-  printf 'Name=io.github.feedlizard.FeedLizard\n'
+  printf 'Name=io.github.fagioli.FeedLizard-COSMIC\n'
   printf 'Branch=release\n'
   printf 'Title=FeedLizard\n'
   printf 'Url=%s\n' "$repository_url"

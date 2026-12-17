@@ -58,20 +58,16 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08
       options: --privileged
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
-      - name: Build release bundle
-        uses: flatpak/flatpak-github-actions/flatpak-builder@401fe28a8384095fc1531b9d320b292f0ee45adb # v6.5
         with:
-          manifest-path: flatpak/io.github.feedlizard.FeedLizard.yml
-          bundle: FeedLizard-${{ needs.metadata.outputs.version }}-${{ matrix.arch }}.flatpak
-          upload-artifact: false
-          arch: ${{ matrix.arch }}
-          branch: release
-          cache-key: feedlizard-release-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'flatpak/io.github.feedlizard.FeedLizard.yml', 'flatpak/cargo-sources.json') }}
-          verbose: true
+          persist-credentials: false
+      - name: Build release bundle
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: scripts/build-flatpak-ci.sh
       - name: Upload release bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -110,7 +106,7 @@ jobs:
           fi
           echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y --noninteractive --no-related flathub org.freedesktop.Platform//25.08
+          flatpak install --user -y --noninteractive --no-related flathub org.freedesktop.Platform//26.08
       - name: Test packaged desktop launch and persistence
         env:
           ARCH: ${{ matrix.arch }}

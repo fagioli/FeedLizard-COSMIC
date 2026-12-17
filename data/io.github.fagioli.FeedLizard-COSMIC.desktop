@@ -2,7 +2,7 @@
 Name=FeedLizard
 Comment=Read RSS, Atom, and JSON feeds
 Exec=feedlizard %U
-Icon=io.github.feedlizard.FeedLizard
+Icon=io.github.fagioli.FeedLizard-COSMIC
 Terminal=false
 Type=Application
 Categories=Network;News;

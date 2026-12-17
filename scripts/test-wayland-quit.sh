@@ -26,7 +26,7 @@ for round in {1..6}; do
     for delay in 0 2; do
         "$reader" &
         pid=$!
-        gdbus wait --session --timeout 20 io.github.feedlizard.FeedLizard
+        gdbus wait --session --timeout 20 io.github.fagioli.FeedLizard-COSMIC
         sleep "$delay"
         kill -0 "$pid"
         timeout 15 "$reader" --quit

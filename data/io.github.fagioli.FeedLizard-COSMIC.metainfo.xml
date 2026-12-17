@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>io.github.feedlizard.FeedLizard</id>
+  <id>io.github.fagioli.FeedLizard-COSMIC</id>
   <name>FeedLizard</name>
   <summary>Follow RSS, Atom and JSON feeds and read articles offline</summary>
-  <developer id="io.github.feedlizard">
+  <developer id="io.github.fagioli">
     <name>FeedLizard Project</name>
   </developer>
   <url type="homepage">https://github.com/fagioli/FeedLizard-COSMIC</url>
@@ -16,7 +16,7 @@
     <p>Scroll through a story, turn pages, or enter a full-screen Book view. Choose a comfortable text size and follow the system theme or select light or dark mode.</p>
     <p>Optionally back up your subscriptions with your own Nostr key.</p>
   </description>
-  <launchable type="desktop-id">io.github.feedlizard.FeedLizard.desktop</launchable>
+  <launchable type="desktop-id">io.github.fagioli.FeedLizard-COSMIC.desktop</launchable>
   <provides>
     <binary>feedlizard</binary>
   </provides>

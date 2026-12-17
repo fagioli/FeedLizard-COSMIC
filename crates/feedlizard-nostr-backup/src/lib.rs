@@ -20,6 +20,7 @@ pub const MAX_OPML_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_COMPRESSED_BYTES: usize = 48 * 1024;
 pub const MAX_ENVELOPE_BYTES: usize = 60 * 1024;
 pub const MAX_EVENT_CONTENT_BYTES: usize = 128 * 1024;
+// This lookup attribute is persistent. Changing it would orphan existing native keys.
 const KEYRING_APPLICATION: &str = "io.github.feedlizard.FeedLizard";
 const KEYRING_PURPOSE: &str = "nostr-backup";
 

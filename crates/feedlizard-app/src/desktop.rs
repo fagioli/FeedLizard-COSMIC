@@ -8,7 +8,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use url::Url;
 use zbus::{Connection, fdo};
 
-pub const ID: &str = "io.github.feedlizard.FeedLizard";
+pub use feedlizard_integration::APP_ID as ID;
 const PATH: &str = "/io/github/feedlizard/FeedLizard";
 const INTERFACE: &str = "io.github.feedlizard.FeedLizard.Launcher1";
 
