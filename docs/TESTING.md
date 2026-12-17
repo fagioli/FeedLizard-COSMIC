@@ -1,0 +1,30 @@
+# A five-minute test for FeedLizard 1.0
+
+Can you get from a fresh install to reading a story, close the app and pick
+up where you stopped? A short report helps us see which Linux desktops and
+machines people actually use.
+
+1. Download **one** package from [FeedLizard 1.0.0](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.0.0).
+   Pick the Flatpak for most desktops or the Debian package for Debian 13
+   and Ubuntu 26.04. The Debian package includes the COSMIC applet.
+2. Press **Ctrl+D**, open **Linux & Open Source** and choose a public feed.
+   Add it, refresh and open a story long enough to fill several pages.
+3. Star the story with **S**. Press **F11** for Book View, turn a page with
+   **→** and note the first few words. Press **Esc**, then quit the reader.
+4. Reopen it, choose **Starred** and open the same story. Check that it
+   resumes near the same words. Try reading the saved feed text offline.
+5. On COSMIC with the matching applet installed, minimize FeedLizard and
+   open **Unread** from the panel. Press **Ctrl+D** without clicking in the
+   reader first. On older virtual machines, [check the compositor version](https://github.com/fagioli/FeedLizard-COSMIC/blob/v1.0.0/docs/DISTRIBUTION.md#cosmic-in-a-virtual-machine)
+   before minimizing.
+
+## Tell us what happened
+
+[Share a test result on GitHub](https://github.com/fagioli/FeedLizard-COSMIC/issues/new?title=FeedLizard+1.0+on+Linux&body=Distribution+and+version+%E2%80%94+%0ADesktop+and+display+server+%E2%80%94+%0AProcessor+and+package+%E2%80%94+%0AWhat+I+tried+%E2%80%94+%0AWhat+worked+%E2%80%94+%0AWhat+I+would+change+%E2%80%94+%0A%0APlease+omit+private+URLs%2C+screenshots+of+personal+feeds+and+keys.) or
+[report a reproducible bug](https://github.com/fagioli/FeedLizard-COSMIC/issues/new?template=bug.yml).
+A successful test is helpful too. Include the distribution, desktop, processor
+and package you tried. If you only had time for one step, tell us which one.
+
+GitHub issues are public. Leave out private feed addresses, library files,
+private keys and identifying screenshots. Use the [security reporting instructions](../SECURITY.md)
+for sensitive reports.

@@ -39,7 +39,11 @@ below and [add the applet in COSMIC Settings](#add-it-to-the-panel).
 
 ## Flatpak reader
 
-The applet runs on the host. Choose **one** of the two methods below to
+The applet runs on the host. For the published 1.0.0 Flatpak, use
+[the 1.0.0 applet source](https://github.com/fagioli/FeedLizard-COSMIC/tree/v1.0.0).
+Builds from this branch look for the [new application ID](DISTRIBUTION.md#application-identity-and-channel).
+The panel entry keeps its original name, so only install one applet version.
+Choose **one** of the two methods below to
 install only the applet alongside your Flatpak. Run the commands from the
 repository root using the reader’s
 [Rust and system build dependencies](DISTRIBUTION.md#native-debian-format-package).

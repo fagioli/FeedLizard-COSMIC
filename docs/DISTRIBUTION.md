@@ -21,11 +21,40 @@ before tagging. If the file is missing or empty, GitHub generates the notes.
 
 ## Application identity and channel
 
-All releases use application ID `io.github.feedlizard.FeedLizard` and Flatpak
-branch `release`. Prerelease status lives in the SemVer/AppStream/GitHub release
-metadata rather than a second application ID or sandbox. The same ID and branch
-continue at 1.0, so Flatpak updates preserve the SQLite database, settings,
-cache, and Secret Service association. There is no FeedLizard self-updater.
+The [1.0.0 downloads](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.0.0)
+use `io.github.feedlizard.FeedLizard` and Freedesktop 25.08. Builds from this
+branch use `io.github.fagioli.FeedLizard-COSMIC` and Freedesktop 26.08.
+Both use the GitHub Flatpak branch `release`. FeedLizard has no self-updater.
+Use a matching reader and panel applet. Native builds keep their existing
+library path and Secret Service lookup.
+
+### Moving a library from the 1.0 Flatpak
+
+Flatpak treats the new ID as a separate application. If you are starting
+fresh, skip this section. To keep an existing library, quit both copies,
+[back up the original folder](#repository-retention-and-rollback), then copy
+the data before opening the new build. These commands refuse to replace an
+existing destination. Run them on the host with both apps closed.
+
+```sh
+(
+  set -eu
+  umask 077
+  old="$HOME/.var/app/io.github.feedlizard.FeedLizard/data/feedlizard"
+  new="$HOME/.var/app/io.github.fagioli.FeedLizard-COSMIC/data/feedlizard"
+  test -f "$old/library.sqlite3"
+  mkdir -p "$(dirname "$new")"
+  mkdir "$new"
+  cp -a "$old/." "$new/"
+)
+```
+
+Check your folders, starred stories and reading position before removing the old
+installation. The two copies are independent. Preferences and image caches
+start fresh. If you use Nostr, make sure you have your private key stored
+securely before switching. The new sandbox may require you to enter it again.
+The library copy does not move private keys. Never share the database or keys
+in a support request.
 
 ## COSMIC in a virtual machine
 
@@ -59,11 +88,11 @@ Install a downloaded bundle for your architecture.
 flatpak install --user ./FeedLizard-VERSION-ARCH.flatpak
 ```
 
-Flatpak can fetch the Freedesktop 25.08 runtime if it is missing. Verify the
+Flatpak can fetch the required Freedesktop runtime if it is missing. Verify the
 download first with `sha256sum --ignore-missing -c SHA256SUMS` in the directory
 containing the downloaded assets and checksum file.
 
-The sandbox allows networking, Wayland and an X11 fallback. The application
+The development build allows networking and Wayland, with X11 fallback and shared IPC for X11 compatibility. The application
 ID grants the session bus name used for single-instance actions. File forwarding
 uses the document portal. The app requires a working desktop portal backend for
 file dialogs.
@@ -79,8 +108,8 @@ Run these commands from the checkout root with Flatpak Builder and a user
 Flathub remote installed.
 
 ```sh
-flatpak install --user flathub org.freedesktop.Platform//25.08 org.freedesktop.Sdk//25.08 org.freedesktop.Sdk.Extension.rust-stable//25.08
-flatpak-builder --user --force-clean --repo=flatpak/repo --default-branch=release flatpak/build flatpak/io.github.feedlizard.FeedLizard.yml
+flatpak install --user flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08 org.freedesktop.Sdk.Extension.rust-stable//26.08
+flatpak-builder --user --force-clean --repo=flatpak/repo --default-branch=release flatpak/build flatpak/io.github.fagioli.FeedLizard-COSMIC.yml
 ```
 
 Flatpak Builder downloads the sources in `flatpak/cargo-sources.json` before
@@ -157,7 +186,7 @@ runtime repository, and base64 production public key. Users then install with:
 
 ```sh
 flatpak install --user FeedLizard.flatpakref
-flatpak update io.github.feedlizard.FeedLizard
+flatpak update io.github.fagioli.FeedLizard-COSMIC
 ```
 
 A local disposable-key repository is used for architecture and update tests.
@@ -205,7 +234,8 @@ when you upgrade. Each format has its own library.
 
 | Installation | Library folder |
 | --- | --- |
-| Flatpak | `~/.var/app/io.github.feedlizard.FeedLizard/data/feedlizard/` |
+| Flatpak from this branch | `~/.var/app/io.github.fagioli.FeedLizard-COSMIC/data/feedlizard/` |
+| Flatpak 1.0.0 | `~/.var/app/io.github.feedlizard.FeedLizard/data/feedlizard/` |
 | Native package or source build | `~/.local/share/feedlizard/` or `$XDG_DATA_HOME/feedlizard/` if set |
 
 If you set `FEEDLIZARD_DB_PATH`, back up that file and any accompanying

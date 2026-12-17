@@ -32,6 +32,10 @@ If you run COSMIC in a virtual machine, [check for a compositor update](docs/DIS
 before minimizing windows. Older builds can restart the desktop on systems
 using software rendering.
 
+[Try the five-minute Linux test](docs/TESTING.md) and tell us how it went,
+even if everything worked. The published 1.0.0 Flatpak and this development
+branch have [different application IDs](docs/DISTRIBUTION.md#application-identity-and-channel).
+
 Please [report bugs](https://github.com/fagioli/FeedLizard-COSMIC/issues) with
 your distribution, desktop, package and steps to reproduce the problem.
 
