@@ -219,13 +219,13 @@ fn parse_xml_article(node: Node<'_, '_>, source: &str, format: FeedFormat) -> Pa
     } else {
         child_text(node, "link").and_then(|v| resolve(source, &v))
     };
-    let author = if format == FeedFormat::Atom {
+    let author_raw = if format == FeedFormat::Atom {
         child(node, "author").and_then(|a| child_text(a, "name"))
     } else {
         child_text(node, "creator").or_else(|| child_text(node, "author"))
     }
-    .and_then(clean_optional)
-    .map(|v| plain_text(&v));
+    .and_then(clean_optional);
+    let author = author_raw.as_deref().map(plain_text);
     let published_at = child_text(
         node,
         if format == FeedFormat::Atom {
@@ -288,13 +288,27 @@ fn parse_xml_article(node: Node<'_, '_>, source: &str, format: FeedFormat) -> Pa
             .filter(|n| name(*n) == "category")
             .filter_map(|n| attr(n, "term").map(str::to_owned).or_else(|| node_text(n))),
     );
-    let stable_id = parser_stable_id(
-        explicit_id.as_deref(),
-        url.as_deref(),
-        &title,
-        published_at,
-        author.as_deref(),
-    );
+    let stable_id = if explicit_id.as_deref().is_none_or(|s| s.trim().is_empty()) && url.is_none() {
+        let legacy = title_raw
+            .as_deref()
+            .map(identity_text)
+            .filter(|t| !t.is_empty());
+        parser_stable_id(
+            None,
+            None,
+            legacy.as_deref().unwrap_or("Untitled Article"),
+            published_at,
+            author_raw.as_deref().map(identity_text).as_deref(),
+        )
+    } else {
+        parser_stable_id(
+            explicit_id.as_deref(),
+            url.as_deref(),
+            &title,
+            published_at,
+            author.as_deref(),
+        )
+    };
     ParsedArticle {
         stable_id,
         title,
@@ -388,6 +402,7 @@ fn parse_json(input: &str, source: &str) -> Result<ParsedFeed, CoreError> {
             .and_then(clean_optional);
         let summary = item
             .summary
+            .map(|s| decode_references(&s))
             .and_then(clean_optional)
             .or_else(|| content.as_deref().map(plain_text).and_then(clean_optional));
         let author = item
@@ -687,7 +702,7 @@ fn clean_optional(value: String) -> Option<String> {
     let value = value.trim().to_owned();
     (!value.is_empty() && value.len() <= MAX_STRING_BYTES).then_some(value)
 }
-fn plain_text(value: &str) -> String {
+fn strip_tags(value: &str) -> String {
     let mut result = String::new();
     let mut in_tag = false;
     for c in value.chars() {
@@ -702,6 +717,12 @@ fn plain_text(value: &str) -> String {
         }
     }
     result
+}
+
+// Articles without a GUID or link are keyed by their old title and author.
+// Preserve those keys across upgrades, even when the displayed text improves.
+fn identity_text(value: &str) -> String {
+    strip_tags(value)
         .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
@@ -711,6 +732,52 @@ fn plain_text(value: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
+fn entity(reference: &str) -> Option<(char, Option<char>)> {
+    let code = reference.strip_suffix(';')?;
+    if let Some(number) = code.strip_prefix('#') {
+        let value = match number.strip_prefix(['x', 'X']) {
+            Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+            None => number.parse().ok()?,
+        };
+        let ch = char::from_u32(value)?;
+        return (!ch.is_control() || ch.is_whitespace()).then_some((ch, None));
+    }
+    let &(first, second) = web_atoms::NAMED_ENTITIES.get(reference)?;
+    Some((
+        char::from_u32(first)?,
+        char::from_u32(second).filter(|&c| c != '\0'),
+    ))
+}
+
+// Decode once, after removing tags. Bound lookahead even for malformed feeds
+// with long runs of ampersands. Unknown references stay literal.
+fn decode_references(value: &str) -> String {
+    let mut output = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some((prefix, tail)) = rest.split_once('&') {
+        output.push_str(prefix);
+        if let Some(end) = tail.as_bytes().iter().take(32).position(|&b| b == b';')
+            && let Some((first, second)) = entity(&tail[..=end])
+        {
+            output.push(first);
+            output.extend(second);
+            rest = &tail[end + 1..];
+        } else {
+            output.push('&');
+            rest = tail;
+        }
+    }
+    output.push_str(rest);
+    output
+}
+
+fn plain_text(value: &str) -> String {
+    decode_references(&strip_tags(value))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn html_attr(tag: &str, key: &str) -> Option<String> {
     let lower = tag.to_ascii_lowercase();
     let at = lower.find(&format!("{key}="))? + key.len() + 1;

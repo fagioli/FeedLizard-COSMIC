@@ -22,7 +22,7 @@ This requires the RC2 reader, applet and applet desktop entry or later. If you
 upgraded while the applet was running, sign out and back in or remove and
 re-add the applet in COSMIC Settings.
 
-**Beta 3 and later** include the applet in the Debian package. Opening a
+**1.0 Beta 3 and later** include the applet in the Debian package. Opening a
 folder directly requires a Beta 3 or newer reader. With a separately installed
 applet, Beta 2 supports counts, opening Unread and refreshing feeds.
 

@@ -98,11 +98,13 @@ struct FeedLizard {
     media: Media,
     // The compact layout shows a single pane at a time.
     show_reader: bool,
+    search_id: widget::Id,
     search_focused: bool,
     startup_error: Option<String>,
     refreshing: bool,
     automatic: bool,
     window_width: f32,
+    display_scale: f32,
     logo: iced::widget::image::Handle,
 }
 
@@ -112,9 +114,17 @@ enum Message {
     Dialog(Dialog),
     Read(Read),
     Select(Scope),
+    Filters,
+    ToggleLayout,
+    Cover(String, u32),
+    DisplayScale(f32),
+    CoverHidden,
+    GridScrolled(f32),
     Open(String),
     ToggleRead(String),
     ToggleStar(String),
+    SetLater(String, bool),
+    DayTick,
     SetStar(String, bool),
     SetRead(String, bool),
     Copy(String),
@@ -126,6 +136,7 @@ enum Message {
     SubmitSearch,
     RestoreSelection,
     Focus(bool),
+    Resized(window::Id),
     Surface(cosmic::surface::Action<Message>),
     TickSearch(u64),
     Shortcut(views::Shortcut),
@@ -199,9 +210,10 @@ impl cosmic::Application for FeedLizard {
         let (worker, storage) = Worker::start(path.clone());
         let (network, net) = NetworkWorker::start(path.clone());
         let (nostr, backup) = NostrWorker::start(path);
-        let (media, images, icons) = Media::start();
+        let (media, images, icons) = Media::start(prefs.magazine);
         let mut reading = Reading::default();
         reading.zoom = prefs.zoom;
+        reading.style = prefs.style;
         let mut app = Self {
             core,
             prefs,
@@ -214,12 +226,16 @@ impl cosmic::Application for FeedLizard {
             library: Library::default(),
             dialogs: Dialogs::default(),
             toasts: widget::Toasts::new(Message::CloseToast),
+            // A named input can lose its state during a responsive relayout.
+            // Keep a stable, unique ID for keyboard focus instead.
+            search_id: widget::Id::unique(),
             search_focused: false,
             show_reader: false,
             refreshing: false,
             automatic: false,
             startup_error,
             window_width: 1320.,
+            display_scale: 1.,
             logo: iced::widget::image::Handle::from_bytes(
                 include_bytes!("../../../data/io.github.feedlizard.FeedLizard.png").as_slice(),
             ),
@@ -228,7 +244,12 @@ impl cosmic::Application for FeedLizard {
         let title = app
             .core
             .main_window_id()
-            .map(|id| app.set_window_title("FeedLizard".into(), id))
+            .map(|id| {
+                Task::batch([
+                    app.set_window_title("FeedLizard".into(), id),
+                    window::scale_factor(id).map(|scale| Action::App(Message::DisplayScale(scale))),
+                ])
+            })
             .unwrap_or_default();
         (
             app,
@@ -278,6 +299,14 @@ impl cosmic::Application for FeedLizard {
     }
     fn subscription(&self) -> Subscription<Message> {
         let keys = iced::event::listen_with(views::key_event);
+        let keys = if self.library.scope.tracks_day() {
+            Subscription::batch([
+                keys,
+                iced::time::every(Duration::from_secs(30)).map(|_| Message::DayTick),
+            ])
+        } else {
+            keys
+        };
         if self.prefs.refresh_minutes == 0 {
             return keys;
         }
@@ -345,6 +374,43 @@ impl cosmic::Application for FeedLizard {
                 };
             }
             Message::Select(scope) => return self.select(scope),
+            Message::Cover(url, width) => self.media.cover(url, width),
+            Message::DisplayScale(scale) => self.display_scale = scale,
+            Message::CoverHidden => {}
+            Message::GridScrolled(y) => self.library.grid_y = y,
+            Message::ToggleLayout => {
+                self.library.cancel_open();
+                self.library.grid_y = 0.;
+                self.prefs.magazine = !self.prefs.magazine;
+                self.media
+                    .change_layout(self.prefs.magazine, &self.library.items, &self.network);
+                self.search_focused = false;
+                self.show_reader = false;
+                let place = self
+                    .library
+                    .selected
+                    .as_deref()
+                    .map(reveal::selection)
+                    .unwrap_or_else(|| top("stories"));
+                return Task::batch([
+                    self.save_preferences(),
+                    place,
+                    widget::text_input::focus(widget::Id::new("unfocus-reader")),
+                ]);
+            }
+            Message::Filters => {
+                let folder = self.library.filter_draft();
+                return self.update(Message::Dialog(Dialog::Manage(Scope::Filtered(folder))));
+            }
+            Message::Dialog(Dialog::Manage(Scope::Filtered(folder))) => {
+                let effects = self.dialogs.open_filters(
+                    folder,
+                    &self.library.feeds,
+                    &self.library.folders,
+                    &self.library.smart,
+                );
+                return self.effects(effects);
+            }
             Message::Search(text) => return self.search(text),
             Message::Surface(action) => return cosmic::task::message(Action::Surface(action)),
             Message::TickSearch(n) if n == self.library.search_serial => self.reload(),
@@ -359,14 +425,43 @@ impl cosmic::Application for FeedLizard {
                     .unwrap_or_default();
             }
             Message::Focus(focused) => self.search_focused = focused,
+            Message::Resized(id) => {
+                // Showing the sidebar can remount the entire search toolbar.
+                if self.core.main_window_id() == Some(id) {
+                    let scale = window::scale_factor(id)
+                        .map(|scale| Action::App(Message::DisplayScale(scale)));
+                    if self.search_focused && !self.dialogs.is_open() {
+                        return Task::batch([
+                            scale,
+                            widget::text_input::focus(self.search_id.clone()),
+                        ]);
+                    }
+                    return scale;
+                }
+            }
             Message::Refresh(automatic) => return self.refresh(automatic),
             Message::Reload => {
+                self.library.grid_y = 0.;
                 self.reload();
                 return top("stories");
             }
             Message::More => self.load_more(),
-            Message::Open(id) => self.open(id),
+            Message::Open(id) => {
+                if self.library.items.iter().any(|row| row.stable_id == id) {
+                    self.open(id);
+                }
+            }
             Message::ToggleRead(id) => self.worker.send(Command::ToggleRead(id)),
+            Message::DayTick => {
+                let day = jiff::ZonedDateTime::now().date();
+                if self.library.scope.tracks_day() && day != self.library.day {
+                    self.library.day = day;
+                    if self.library.query.trim().is_empty() {
+                        self.reload();
+                    }
+                }
+            }
+            Message::SetLater(id, save) => self.worker.send(Command::SetLater { id, save }),
             Message::ToggleStar(id) => self.worker.send(Command::ToggleStar(id)),
             Message::SetStar(id, starred) => self.worker.send(Command::SetStarred { id, starred }),
             Message::SetRead(id, read) => self.worker.send(Command::SetRead { id, read }),
@@ -390,7 +485,7 @@ impl cosmic::Application for FeedLizard {
 }
 
 impl FeedLizard {
-    fn open_scope(&mut self, scope: Scope) -> Job {
+    pub(crate) fn open_scope(&mut self, scope: Scope) -> Job {
         if self.core.is_condensed() {
             self.core.nav_bar_set_toggled(false);
         }
@@ -425,6 +520,7 @@ impl FeedLizard {
     fn settings(&self) -> Dialog {
         Dialog::Settings {
             text_size: self.prefs.zoom,
+            style: self.prefs.style,
             appearance: self.prefs.appearance,
             refresh_minutes: self.prefs.refresh_minutes,
         }
@@ -446,6 +542,12 @@ impl FeedLizard {
                     save = true;
                     jobs.push(self.restore_progress());
                 }
+                Effect::Style(style) => {
+                    self.prefs.style = style;
+                    self.reading.style = style;
+                    save = true;
+                    jobs.push(self.restore_progress());
+                }
                 Effect::Appearance(value) => {
                     self.prefs.appearance = value;
                     save = true;
@@ -455,6 +557,7 @@ impl FeedLizard {
                     self.prefs.refresh_minutes = value;
                     save = true;
                 }
+                Effect::Filter(folder) => jobs.push(self.open_scope(Scope::Filtered(folder))),
                 Effect::Library => {
                     self.worker.send(Command::LoadNavigation);
                     jobs.push(self.select(Scope::Library));
@@ -492,6 +595,16 @@ impl FeedLizard {
 
     fn read(&mut self, message: Read) -> Job {
         use reading::Effect;
+        let message = if let Read::Viewport(session, view) = message {
+            if let Some(job) = self.reading.reflow(&session, view) {
+                return job.map(move |progress| {
+                    Action::App(Message::Read(Read::Progress(session.clone(), progress)))
+                });
+            }
+            Read::Progress(session, view.relative_offset().y)
+        } else {
+            message
+        };
         let before = self.reading.position();
         let effect = self.reading.update(message);
         let (full_text, position) = self.reading.position();
@@ -499,6 +612,17 @@ impl FeedLizard {
             && before.1 != position
             && let Some(article) = &self.reading.article
         {
+            if self.library.scope == Scope::Continue
+                && let Some(item) = self
+                    .library
+                    .items
+                    .iter_mut()
+                    .find(|i| i.stable_id == article.stable_id)
+                && let Some(point) = &mut item.resume
+            {
+                // Keep the selected row stable until the next visit to this list.
+                *point = feedlizard_storage::ResumePoint::new(position.progress, full_text);
+            }
             self.worker.send(Command::SavePosition {
                 id: article.stable_id.clone(),
                 full_text,
@@ -507,7 +631,9 @@ impl FeedLizard {
         }
         match effect {
             Effect::None => (),
+            Effect::Preferences => return self.update(Message::Dialog(self.settings())),
             Effect::Back => {
+                self.library.cancel_open();
                 self.show_reader = false;
                 self.search_focused = false;
                 return self.update(Message::RestoreSelection);
@@ -515,6 +641,14 @@ impl FeedLizard {
             Effect::Read => {
                 if let Some(a) = &self.reading.article {
                     self.worker.send(Command::ToggleRead(a.stable_id.clone()));
+                }
+            }
+            Effect::Later => {
+                if let Some(a) = &self.reading.article {
+                    self.worker.send(Command::SetLater {
+                        id: a.stable_id.clone(),
+                        save: a.later_id.is_none(),
+                    });
                 }
             }
             Effect::Star => {

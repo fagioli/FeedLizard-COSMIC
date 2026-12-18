@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+mod magazine;
 use super::*;
 use cosmic::iced::{
     Alignment,
@@ -40,6 +41,7 @@ impl menu::Action for NavAction<'_> {
 enum StoryAction<'a> {
     Read(&'a str, bool),
     Star(&'a str, bool),
+    Later(&'a str, bool),
     Copy(&'a str),
     Browse(&'a str),
 }
@@ -47,6 +49,7 @@ impl menu::Action for StoryAction<'_> {
     type Message = Message;
     fn message(&self) -> Message {
         match *self {
+            Self::Later(id, state) => Message::SetLater(id.into(), state),
             Self::Star(id, state) => Message::SetStar(id.into(), state),
             Self::Read(id, state) => Message::SetRead(id.into(), state),
             Self::Copy(url) => Message::Copy(url.into()),
@@ -75,6 +78,15 @@ fn story_menu(item: &ArticleListItem) -> Vec<menu::Tree<Message>> {
             },
             None,
             StoryAction::Star(&item.stable_id, !item.is_starred),
+        ),
+        Button(
+            if item.later.is_some() {
+                "Remove from Read Later"
+            } else {
+                "Save to Read Later"
+            },
+            None,
+            StoryAction::Later(&item.stable_id, item.later.is_none()),
         ),
     ];
     if let Some(url) = item.article_url.as_deref() {
@@ -165,6 +177,9 @@ impl FeedLizard {
                         Scope::Feed(_) => {
                             items.push(Button("Manage feed…", None, NavAction::Manage(scope)))
                         }
+                        Scope::Filtered(_) => {
+                            items.push(Button("Edit smart folder…", None, NavAction::Manage(scope)))
+                        }
                         Scope::Folder(_) => {
                             items.push(Button("Edit folder…", None, NavAction::Manage(scope)))
                         }
@@ -172,7 +187,7 @@ impl FeedLizard {
                     }
                     if scope == &Scope::Starred {
                         items.push(Button("Remove all stars…", None, NavAction::Unstar));
-                    } else {
+                    } else if scope != &Scope::Continue {
                         items.push(Button("Mark all as read…", None, NavAction::Mark(scope)));
                     }
                     if let Scope::Feed(id) = scope {
@@ -208,7 +223,7 @@ impl FeedLizard {
         if self.library.feeds.is_empty() {
             return dialogs::welcome(size).map(Message::Dialog);
         }
-        let compact = size.width < 715.;
+        let compact = self.prefs.magazine || size.width < 715.;
         // The responsive pane excludes the sidebar, unlike the window width.
         self.reading.compact.set(compact);
         if self.reading.book || compact && self.show_reader && self.reading.article.is_some() {
@@ -218,7 +233,7 @@ impl FeedLizard {
                 .map(Message::Read);
         }
         if compact {
-            return self.stories(size.width);
+            return self.stories(size);
         }
         let width = (size.width * 0.36).clamp(290., 405.);
         let article = if self.reading.article.is_some() {
@@ -234,26 +249,42 @@ impl FeedLizard {
         };
         widget::Row::new()
             .spacing(8)
-            .push(widget::container(self.stories(width)).width(width))
+            .push(widget::container(self.stories(Size::new(width, size.height))).width(width))
             .push(article)
             .height(Fill)
             .into()
     }
-    fn stories(&self, width: f32) -> Element<'_, Message> {
+    fn stories(&self, size: Size) -> Element<'_, Message> {
+        let width = size.width;
         let library = &self.library;
-        let mut search = widget::search_input("Search all articles", library.query.as_str())
-            .id(widget::Id::new("search"))
-            .on_input(Message::Search)
-            .on_focus(Message::Focus(true))
-            .on_unfocus(Message::Focus(false))
-            .on_submit(|_| Message::SubmitSearch);
+        let magazine = self.prefs.magazine;
+        let mut search = widget::search_input(
+            if width < 365. {
+                "Search"
+            } else {
+                "Search all articles"
+            },
+            library.query.as_str(),
+        )
+        .id(self.search_id.clone())
+        .on_input(Message::Search)
+        .on_focus(Message::Focus(true))
+        .on_unfocus(Message::Focus(false))
+        .on_submit(|_| Message::SubmitSearch);
         if !library.query.is_empty() {
             search = search.on_clear(Message::Search(String::new()));
         }
-        let mut controls = widget::Row::new()
-            .align_y(Alignment::Center)
-            .spacing(3)
-            .push(widget::container(search).width(Fill));
+        let mut controls = widget::Row::new().align_y(Alignment::Center).spacing(3);
+        if magazine && width >= 680. {
+            controls = controls
+                .push(self.magazine_title())
+                .push(widget::container(search).width(290));
+        } else {
+            // Keep the input at the same child index as the heading disappears.
+            controls = controls
+                .push(widget::space().width(0))
+                .push(widget::container(search).width(Fill));
+        }
         if library.query.trim().is_empty() {
             if matches!(library.scope, Scope::Feed(_) | Scope::Folder(_)) {
                 controls = controls.push(action(
@@ -262,7 +293,7 @@ impl FeedLizard {
                     Message::Dialog(Dialog::Manage(library.scope.clone())),
                 ));
             }
-            if !library.items.is_empty() {
+            if !library.items.is_empty() && library.scope != Scope::Continue {
                 controls = controls.push(if library.scope == Scope::Starred {
                     action(
                         "non-starred-symbolic",
@@ -278,6 +309,24 @@ impl FeedLizard {
                 });
             }
         }
+        controls = controls.push(if magazine {
+            action(
+                "rows-symbolic",
+                "Switch to list view  (V)",
+                Message::ToggleLayout,
+            )
+        } else {
+            action(
+                "magazine-symbolic",
+                "Switch to magazine view  (V)",
+                Message::ToggleLayout,
+            )
+        });
+        controls = controls.push(action(
+            "filters-symbolic",
+            "Filter articles or save a smart folder  (Ctrl+Shift+F)",
+            Message::Filters,
+        ));
         controls = controls.push(
             button::icon(icon::from_name("view-refresh-symbolic"))
                 .name("Refresh feeds")
@@ -291,6 +340,88 @@ impl FeedLizard {
         let mut list = widget::Column::new()
             .spacing(4)
             .push(widget::container(controls).padding([10, 9]));
+        let today = library.scope == Scope::Today && library.query.trim().is_empty();
+        if let Scope::Filtered(entry) = &library.scope
+            && library.query.trim().is_empty()
+        {
+            use cosmic::iced::advanced::text::{Ellipsize, EllipsizeHeightLimit};
+            let title = if entry.id.is_some() {
+                entry.name.clone()
+            } else {
+                "Filtered articles".to_string()
+            };
+            let f = &entry.filter;
+            let mut rules = Vec::new();
+            if !f.terms.is_empty() {
+                rules.push(format!("“{}”", f.terms));
+            }
+            if let Some(id) = &f.folder_id {
+                rules.push(
+                    library
+                        .folders
+                        .iter()
+                        .find(|folder| &folder.stable_id == id)
+                        .map_or_else(|| "Folder unavailable".into(), |folder| folder.name.clone()),
+                );
+            }
+            if let Some(id) = &f.feed_id {
+                rules.push(
+                    library
+                        .feeds
+                        .iter()
+                        .find(|feed| &feed.stable_id == id)
+                        .map_or_else(
+                            || "Feed unavailable".into(),
+                            |feed| feed.display_name.clone(),
+                        ),
+                );
+            }
+            if f.days > 0 {
+                rules.push(if f.days == 1 {
+                    "Today".into()
+                } else {
+                    format!("Last {} days", f.days)
+                });
+            }
+            if f.unread {
+                rules.push("Unread".into());
+            }
+            if f.starred {
+                rules.push("Starred".into());
+            }
+            if f.later {
+                rules.push("Read Later".into());
+            }
+            let header = widget::Row::new()
+                .align_y(Alignment::Center)
+                .spacing(6)
+                .push(
+                    widget::Column::new()
+                        .width(Fill)
+                        .spacing(4)
+                        .push(
+                            text::title3(title)
+                                .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1))),
+                        )
+                        .push(
+                            text::caption(rules.join(" · "))
+                                .class(theme::Text::Accent)
+                                .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(2))),
+                        ),
+                )
+                .push(action(
+                    "window-close-symbolic",
+                    "Clear filter and return to Library",
+                    Message::Select(Scope::Library),
+                ));
+            list = list.push(widget::container(header).padding([6, 16]));
+        }
+        if today && !(magazine && width >= 680.) {
+            list = list.push(
+                widget::container(text::title3(library.day.strftime("%A, %B %-d").to_string()))
+                    .padding([4, 16]),
+            );
+        }
         if library.pending > 0 {
             let count = library.pending;
             let label = if count == 1 {
@@ -304,7 +435,24 @@ impl FeedLizard {
             );
         }
         if library.items.is_empty() {
-            if library.loading {
+            if self.refreshing
+                && library.query.trim().is_empty()
+                && matches!(
+                    library.scope,
+                    Scope::Unread
+                        | Scope::Library
+                        | Scope::Feed(_)
+                        | Scope::Folder(_)
+                        | Scope::Today
+                )
+            {
+                let update = widget::Column::new()
+                    .align_x(Alignment::Center)
+                    .spacing(12)
+                    .push(widget::indeterminate_circular().size(32.))
+                    .push(text::title4("Checking for new articles…"));
+                list = list.push(widget::container(update).center(Fill));
+            } else if library.loading {
                 list = list.push(widget::container(text::body("Loading…")).center(Fill));
             } else {
                 list = list.push(
@@ -317,14 +465,19 @@ impl FeedLizard {
                 );
             }
         } else {
-            let mut rows = widget::Column::new().width(Fill).spacing(4).padding([0, 6]);
-            for item in &library.items {
-                rows = rows.push(
-                    widget::container(self.story(item, width))
-                        .width(Fill)
-                        .id(reveal::id(&item.stable_id)),
-                );
-            }
+            let mut rows = if magazine {
+                self.magazine_rows(size, today)
+            } else {
+                let mut rows = widget::Column::new().width(Fill).spacing(4).padding([0, 6]);
+                for (index, item) in library.items.iter().enumerate() {
+                    rows = rows.push(
+                        widget::container(self.story(item, width, today && index == 0))
+                            .width(Fill)
+                            .id(reveal::id(&item.stable_id)),
+                    );
+                }
+                rows
+            };
             if library.more.is_some() {
                 rows = rows.push(
                     widget::container(
@@ -334,21 +487,32 @@ impl FeedLizard {
                     .center_x(Fill),
                 );
             }
-            list = list.push(
-                widget::scrollable(rows)
-                    .width(Fill)
-                    .name("Articles")
-                    .id("stories")
-                    .height(Fill),
-            );
+            let mut stories = widget::scrollable(rows)
+                .width(Fill)
+                .name("Articles")
+                .id("stories")
+                .height(Fill);
+            if magazine {
+                stories = stories.on_scroll(|view| Message::GridScrolled(view.absolute_offset().y));
+            }
+            list = list.push(stories);
         }
         widget::container(list)
-            .class(theme::Container::Primary)
+            .class(if magazine {
+                theme::Container::Background
+            } else {
+                theme::Container::Primary
+            })
             .width(Fill)
             .height(Fill)
             .into()
     }
-    fn story<'a>(&'a self, item: &'a ArticleListItem, width: f32) -> Element<'a, Message> {
+    fn story<'a>(
+        &'a self,
+        item: &'a ArticleListItem,
+        width: f32,
+        lead: bool,
+    ) -> Element<'a, Message> {
         let selected = self.library.selected.as_ref() == Some(&item.stable_id);
         let image = item
             .thumbnail_url
@@ -356,27 +520,33 @@ impl FeedLizard {
             .and_then(|url| self.media.thumbnails.get(url));
         // Keep date formatting, title layout and the context menu alive when
         // another article updates or the reader reports a scroll position.
+        let today = self.library.scope == Scope::Today && self.library.query.trim().is_empty();
+        let queue = self.library.scope == Scope::Later && self.library.query.trim().is_empty();
         let key = (
             &item.stable_id,
             &item.title,
             &item.feed_name,
             &item.article_url,
-            item.published_at,
+            (item.published_at, item.updated_at, today, lead, queue),
             item.is_unread,
-            item.is_starred,
+            (item.is_starred, item.later),
+            item.resume,
             selected,
             width >= 300.,
             width >= 350.,
             image.map(|i| i.id()),
         );
-        widget::lazy(key, move |_| Self::story_row(item, width, selected, image)).into()
+        widget::lazy(key, move |_| {
+            Self::story_row(item, width, selected, image, today, lead, queue)
+        })
+        .into()
     }
-    fn story_row(
+    fn story_meta(
         item: &ArticleListItem,
-        width: f32,
-        selected: bool,
-        image: Option<&iced::widget::image::Handle>,
-    ) -> Element<'static, Message> {
+        today: bool,
+        queue: bool,
+    ) -> widget::Row<'static, Message, cosmic::Theme> {
+        use cosmic::iced::advanced::text::{Ellipsize, EllipsizeHeightLimit};
         let source = if item.is_unread {
             format!("●  {}", item.feed_name)
         } else {
@@ -388,32 +558,97 @@ impl FeedLizard {
             .push(
                 text::caption_heading(source)
                     .class(theme::Text::Accent)
-                    .width(Fill),
+                    .width(Fill)
+                    .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1))),
             );
         if item.is_starred {
             meta = meta.push(crate::symbols::symbol("starred-symbolic").icon().size(14));
         }
-        meta = meta.push(text::caption(date(item.published_at)));
+        if item.later.is_some() && !queue {
+            meta = meta.push(crate::symbols::symbol("saved-symbolic").icon().size(14));
+        }
+        let timestamp = item.published_at.or(item.updated_at);
+        let when = if today {
+            timestamp
+                .and_then(|s| Timestamp::from_second(s).ok())
+                .map(|t| {
+                    t.to_zoned_datetime(TimeZone::system())
+                        .strftime("%-I:%M %p")
+                        .to_string()
+                })
+                .unwrap_or_default()
+        } else {
+            date(timestamp)
+        };
+        meta = meta.push(text::caption(when));
+        meta
+    }
+
+    fn with_status(
+        mut details: widget::Column<'static, Message, cosmic::Theme>,
+        item: &ArticleListItem,
+        queue: bool,
+    ) -> widget::Column<'static, Message, cosmic::Theme> {
+        if queue && let Some(cached) = item.later {
+            details = details.push(text::caption(if cached {
+                "Full text offline"
+            } else {
+                "Saved from feed"
+            }));
+        }
+        if let Some(point) = item.resume {
+            let label = if point.percent == 100 {
+                "Finished".into()
+            } else if point.full_text {
+                format!("Full article · {}%", point.percent)
+            } else {
+                format!("{}%", point.percent)
+            };
+            details = details.push(
+                widget::Row::new()
+                    .align_y(Alignment::Center)
+                    .spacing(10)
+                    .push(
+                        widget::determinate_linear(f32::from(point.percent) / 100.)
+                            .girth(3)
+                            .width(Fill),
+                    )
+                    .push(text::caption(label)),
+            );
+        }
+        details
+    }
+
+    fn story_row(
+        item: &ArticleListItem,
+        width: f32,
+        selected: bool,
+        image: Option<&iced::widget::image::Handle>,
+        today: bool,
+        lead: bool,
+        queue: bool,
+    ) -> Element<'static, Message> {
+        let meta = Self::story_meta(item, today, queue);
+        let details = widget::Column::new()
+            .spacing(5)
+            .width(Fill)
+            .push(meta)
+            .push(
+                widget::text(item.title.clone())
+                    .size(if lead { 21. } else { 16. })
+                    .font(if lead || item.is_unread || selected {
+                        font::semibold()
+                    } else {
+                        font::default()
+                    })
+                    .line_height(1.30),
+            );
+        let details = Self::with_status(details, item, queue);
         let mut content = widget::Row::new()
             .width(Fill)
             .align_y(Alignment::Center)
             .spacing(12)
-            .push(
-                widget::Column::new()
-                    .spacing(5)
-                    .width(Fill)
-                    .push(meta)
-                    .push(
-                        widget::text(item.title.clone())
-                            .size(16.)
-                            .font(if item.is_unread || selected {
-                                font::semibold()
-                            } else {
-                                font::default()
-                            })
-                            .line_height(1.30),
-                    ),
-            );
+            .push(details);
         if width >= 300.
             && let Some(handle) = image
         {
@@ -445,6 +680,7 @@ pub enum Shortcut {
     Escape,
     Quit,
     Search,
+    Filters,
     Add,
     Discover,
     Import,
@@ -453,6 +689,11 @@ pub enum Shortcut {
     Unread,
     Library,
     Starred,
+    Continue,
+    Today,
+    Later,
+    SaveLater,
+    Layout,
     Move(bool),
     Open,
     Star,
@@ -470,8 +711,11 @@ pub enum Shortcut {
 pub fn key_event(
     event: iced::Event,
     status: iced::event::Status,
-    _: window::Id,
+    id: window::Id,
 ) -> Option<Message> {
+    if matches!(event, iced::Event::Window(window::Event::Resized(_))) {
+        return Some(Message::Resized(id));
+    }
     let iced::Event::Keyboard(keyboard::Event::KeyPressed {
         key,
         modifiers,
@@ -510,6 +754,7 @@ fn binding(key: Key<&str>, mods: Modifiers) -> Option<Shortcut> {
         match key {
             Key::Character("q") => Quit,
             Key::Character("r") => Refresh,
+            Key::Character("f" | "F") if mods.shift() => Filters,
             Key::Character("f") => Search,
             Key::Character("n") => Add,
             Key::Character("d") => Discover,
@@ -518,6 +763,9 @@ fn binding(key: Key<&str>, mods: Modifiers) -> Option<Shortcut> {
             Key::Character("1") => Unread,
             Key::Character("2") => Library,
             Key::Character("3") => Starred,
+            Key::Character("4") => Continue,
+            Key::Character("5") => Today,
+            Key::Character("6") => Later,
             Key::Character("c") if mods.shift() => Copy,
             Key::Character("=" | "+") => Zoom(5),
             Key::Character("-") => Zoom(-5),
@@ -539,6 +787,8 @@ fn binding(key: Key<&str>, mods: Modifiers) -> Option<Shortcut> {
             Key::Character("k") => Move(false),
             Key::Character("m") => Read,
             Key::Character("s") => Star,
+            Key::Character("l") => SaveLater,
+            Key::Character("v") => Layout,
             Key::Character("f") => FullText,
             Key::Character("o") => Original,
             Key::Character("r") => Refresh,
@@ -562,9 +812,10 @@ impl FeedLizard {
         if self.core.is_condensed() {
             self.core.nav_bar_set_toggled(false);
         }
+        self.library.cancel_open();
         self.show_reader = false;
         self.search_focused = true;
-        widget::text_input::focus(widget::Id::new("search"))
+        widget::text_input::focus(self.search_id.clone())
     }
 
     pub fn shortcut(&mut self, key: Shortcut) -> Job {
@@ -592,6 +843,7 @@ impl FeedLizard {
             self.core.is_condensed() && self.core.nav_bar_active() && self.nav_model().is_some();
         let reader_focused = self.reading.book || self.show_reader;
         if key == S::Escape {
+            self.library.cancel_open();
             if navigation_only {
                 self.core.nav_bar_set_toggled(false);
                 return Task::none();
@@ -611,7 +863,12 @@ impl FeedLizard {
         if self.search_focused && !navigation_only && key != S::Quit {
             return Task::none();
         }
-        if navigation_only && matches!(key, S::Unread | S::Library | S::Starred) {
+        if navigation_only
+            && matches!(
+                key,
+                S::Unread | S::Library | S::Starred | S::Continue | S::Today | S::Later
+            )
+        {
             self.core.nav_bar_set_toggled(false);
         }
         if self.reading.book
@@ -619,14 +876,17 @@ impl FeedLizard {
                 key,
                 S::Add
                     | S::Search
+                    | S::Filters
                     | S::Discover
-                    | S::Settings
                     | S::Import
                     | S::Move(_)
                     | S::Open
                     | S::Unread
                     | S::Library
                     | S::Starred
+                    | S::Continue
+                    | S::Today
+                    | S::Later
             )
         {
             return Task::none();
@@ -640,29 +900,57 @@ impl FeedLizard {
             S::Add => Message::Dialog(Dialog::Add),
             S::Discover => Message::Dialog(Dialog::Discover),
             S::Import => Message::Dialog(Dialog::Import),
+            S::Filters if !self.library.feeds.is_empty() => Message::Filters,
+            S::Filters => return Task::none(),
             S::Unread => Message::Select(Scope::Unread),
             S::Library => Message::Select(Scope::Library),
             S::Starred => Message::Select(Scope::Starred),
+            S::Continue => Message::Select(Scope::Continue),
+            S::Today => Message::Select(Scope::Today),
+            S::Later => Message::Select(Scope::Later),
             _ if navigation_only || self.library.feeds.is_empty() => return Task::none(),
-            S::Move(next) => return self.move_selection(next),
+            S::Layout if !self.reading.book => Message::ToggleLayout,
+            S::Layout => return Task::none(),
+            S::Move(next) => return self.move_selection(next, 1),
+            S::Previous | S::Next if self.prefs.magazine && !reader_focused => {
+                return self.move_selection(key == S::Next, 1);
+            }
             S::Open => return self.open_selected(),
-            S::Star | S::Read => {
+            S::Star | S::Read | S::SaveLater => {
                 if !reader_focused && let Some(index) = self.library.selected_index() {
                     let item = &self.library.items[index];
-                    if key == S::Star {
+                    if key == S::SaveLater {
+                        Message::SetLater(item.stable_id.clone(), item.later.is_none())
+                    } else if key == S::Star {
                         Message::ToggleStar(item.stable_id.clone())
                     } else {
                         Message::ToggleRead(item.stable_id.clone())
                     }
                 } else {
-                    Message::Read(if key == S::Star {
+                    Message::Read(if key == S::SaveLater {
+                        Read::Later
+                    } else if key == S::Star {
                         Read::Star
                     } else {
                         Read::Read
                     })
                 }
             }
-            S::Up | S::Down if !reader_focused => return self.move_selection(key == S::Down),
+            S::Up | S::Down if !reader_focused => {
+                return self.move_selection(
+                    key == S::Down,
+                    if self.prefs.magazine {
+                        let (columns, lead) = self.library.grid_layout.get();
+                        if lead && key == S::Down && self.library.selected_index() == Some(0) {
+                            1
+                        } else {
+                            columns
+                        }
+                    } else {
+                        1
+                    },
+                );
+            }
             S::Original => Message::Read(Read::Original),
             S::Copy => Message::Read(Read::Copy),
             S::FullText => Message::Read(Read::FullText),
@@ -678,33 +966,18 @@ impl FeedLizard {
         }
         self.update(message)
     }
-    fn move_selection(&mut self, next: bool) -> Job {
+    fn move_selection(&mut self, next: bool, step: usize) -> Job {
         if self.library.loading {
             return Task::none();
         }
-        let len = self.library.items.len();
-        if len == 0 {
+        let Some(index) = self.library.next_index(next, step) else {
             return Task::none();
-        }
-        let index = match self.library.selected_index() {
-            None => {
-                if next {
-                    0
-                } else {
-                    len - 1
-                }
-            }
-            Some(i) => {
-                if next {
-                    (i + 1).min(len - 1)
-                } else {
-                    i.saturating_sub(1)
-                }
-            }
         };
-        self.library.selected = Some(self.library.items[index].stable_id.clone());
+        let id = self.library.items[index].stable_id.clone();
         if self.show_reader {
-            self.open(self.library.items[index].stable_id.clone());
+            self.open(id);
+        } else {
+            self.library.highlight(id);
         }
         reveal::selection(&self.library.items[index].stable_id)
     }
@@ -775,6 +1048,11 @@ mod tests {
             binding(Key::Character("f"), Modifiers::empty()),
             Some(Shortcut::FullText)
         );
+        assert_eq!(
+            binding(Key::Character("v"), Modifiers::empty()),
+            Some(Shortcut::Layout)
+        );
+        assert_eq!(binding(Key::Character("v"), Modifiers::CTRL), None);
         assert_eq!(binding(Key::Character("c"), Modifiers::CTRL), None);
         assert_eq!(
             binding(Key::Character("c"), Modifiers::CTRL | Modifiers::SHIFT),

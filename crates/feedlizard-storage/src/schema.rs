@@ -2,7 +2,7 @@ use crate::error::StorageError;
 use rusqlite::Connection;
 use std::time::Duration;
 
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 8;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE folders (
@@ -134,6 +134,47 @@ CREATE TABLE reading_positions (
 ) WITHOUT ROWID;
 "#;
 
+// A sequence number orders position writes even within the same second.
+// Older libraries had no reading timestamps. Prefer a full story on ties.
+const MIGRATION_6: &str = r#"
+ALTER TABLE reading_positions ADD COLUMN reading_order INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX positions_recent_idx ON reading_positions(reading_order DESC, article_id DESC);
+CREATE VIEW unfinished AS
+SELECT p.* FROM reading_positions p
+WHERE p.progress > 0 AND p.progress < 1
+AND NOT EXISTS (
+    SELECT 1 FROM reading_positions newer WHERE newer.article_id=p.article_id
+    AND newer.progress > 0 AND (newer.reading_order > p.reading_order
+         OR (newer.reading_order=p.reading_order AND newer.full_text > p.full_text))
+);
+"#;
+
+const MIGRATION_7: &str = r#"
+CREATE TABLE read_later (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    article_id TEXT NOT NULL UNIQUE REFERENCES articles(stable_id) ON DELETE CASCADE,
+    document BLOB
+);
+CREATE INDEX articles_timeline_idx ON articles(COALESCE(published_at, updated_at, inserted_at) DESC, stable_id DESC);
+"#;
+
+// Source identifiers deliberately survive deletion. A missing source must
+// match nothing, never broaden a saved rule to the entire library.
+const MIGRATION_8: &str = r#"
+CREATE TABLE smart_folders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE CHECK(length(name) BETWEEN 1 AND 80),
+    terms TEXT NOT NULL,
+    feed_id TEXT,
+    folder_id TEXT,
+    days INTEGER NOT NULL CHECK(days IN (0,1,7,30)),
+    unread INTEGER NOT NULL,
+    starred INTEGER NOT NULL,
+    later INTEGER NOT NULL,
+    CHECK(feed_id IS NULL OR folder_id IS NULL)
+);
+"#;
+
 pub(crate) fn configure(connection: &Connection) -> Result<(), StorageError> {
     connection
         .busy_timeout(Duration::from_secs(5))
@@ -178,6 +219,9 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<(), StorageError> {
         (3, MIGRATION_3),
         (4, MIGRATION_4),
         (5, MIGRATION_5),
+        (6, MIGRATION_6),
+        (7, MIGRATION_7),
+        (8, MIGRATION_8),
     ] {
         if version < target {
             apply_migration(connection, target, sql)?;
@@ -251,6 +295,61 @@ mod tests {
             )
             .unwrap();
         assert_eq!((version, columns), (SCHEMA_VERSION, 5));
+    }
+
+    #[test]
+    fn upgrade_keeps_two_positions_but_offers_one_story() {
+        let mut c = Connection::open_in_memory().unwrap();
+        configure(&c).unwrap();
+        for (i, sql) in [
+            MIGRATION_1,
+            MIGRATION_2,
+            MIGRATION_3,
+            MIGRATION_4,
+            MIGRATION_5,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            apply_migration(&mut c, i as i64 + 1, sql).unwrap();
+        }
+        c.execute_batch("INSERT INTO feeds(stable_id,normalized_url,fetch_url,display_name,publisher_name,format,created_at,modified_at)
+             VALUES ('a','https://a.test/feed','https://a.test/feed','A','A','rss',10,10);
+             INSERT INTO articles(stable_id,feed_stable_id,title,inserted_at,is_read,is_starred,retention_at,modified_at)
+             VALUES ('saved','a','Story',10,1,1,10,10);
+             INSERT INTO article_fts(article_id,title,feed_name) VALUES ('saved','Story','A');
+             INSERT INTO reading_positions VALUES ('saved',0,0.22,0,NULL),('saved',1,0.45,1,534);").unwrap();
+        migrate(&mut c).unwrap();
+        let library = crate::Library { connection: c };
+        let page = library
+            .article_page(crate::ArticleScope::Continue, 10, None)
+            .unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(
+            page.items[0].resume,
+            Some(crate::ResumePoint {
+                percent: 45,
+                full_text: true
+            })
+        );
+        assert!(page.items[0].is_starred);
+        assert_eq!(
+            library
+                .reading_position("saved", false)
+                .unwrap()
+                .unwrap()
+                .progress,
+            0.22
+        );
+        assert_eq!(
+            library
+                .reading_position("saved", true)
+                .unwrap()
+                .unwrap()
+                .anchor,
+            Some(534)
+        );
+        library.integrity_check().unwrap();
     }
 
     #[test]

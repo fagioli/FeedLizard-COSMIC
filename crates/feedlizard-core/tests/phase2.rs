@@ -237,3 +237,24 @@ fn parses_large_synthetic_feed_without_quadratic_state() {
     let feed = parser::parse(&xml).unwrap();
     assert_eq!(feed.articles.len(), 2_000);
 }
+
+#[test]
+fn decoded_headlines_keep_existing_identity_and_plain_text_boundaries() {
+    let feed = parser::parse(r#"<rss><channel><title>Magazine</title>
+        <item><title><![CDATA[Here&#8217;s &#038; now]]></title>
+        <description><![CDATA[<p>&#8220;Mint&#8221;&nbsp;&#x1f34b; &hellip; &amp;copy; &bogus; &#0; &#xD800;</p>]]></description>
+        </item></channel></rss>"#).unwrap();
+    let item = &feed.articles[0];
+    assert_eq!(item.title, "Here’s & now");
+    assert_eq!(item.stable_id, "fallback:here&#8217;s &#038; now|undated|");
+    assert_eq!(
+        item.summary.as_deref(),
+        Some("“Mint” 🍋 … &copy; &bogus; &#0; &#xD800;")
+    );
+}
+
+#[test]
+fn plain_json_summary_keeps_angle_brackets() {
+    let feed = parser::parse(r#"{"version":"https://jsonfeed.org/version/1.1","title":"Test","items":[{"id":"1","title":"Hi","summary":"1 < 2 &#038; 3 > 2","content_text":"Hello"}]}"#).unwrap();
+    assert_eq!(feed.articles[0].summary.as_deref(), Some("1 < 2 & 3 > 2"));
+}

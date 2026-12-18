@@ -12,14 +12,16 @@ the feed excerpt and the full article.
 Your library lives on your computer. There’s no account to create, no advertising
 and no telemetry.
 
-## Install FeedLizard 1.0
+## Install FeedLizard
 
-**Upgrading or building from source?** Quit FeedLizard and
-[back up your library folder](docs/DISTRIBUTION.md#repository-retention-and-rollback)
-before the first launch. Version 1.0 uses the same database format as RC1 and RC2 (schema 5).
-Beta 4 and earlier need the original backup to reopen your library.
+[Download 1.0.0 stable](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.0.0)
+or [try 1.1 Beta 1](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-beta.1).
 
-[Download FeedLizard 1.0 from GitHub Releases](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.0.0).
+**Before trying the beta**, quit the reader and [back up your library](docs/DISTRIBUTION.md#repository-retention-and-rollback).
+The Debian package upgrades the existing database. You need the original backup to return to 1.0.
+The beta Flatpak has a separate library. [Copy your 1.0 library](docs/DISTRIBUTION.md#moving-a-library-from-the-10-flatpak)
+before the first launch if you want to keep your history.
+
 Choose one package for your computer. For most desktops, start with the Flatpak.
 
 | Processor | Flatpak | Debian 13 or Ubuntu 26.04 |
@@ -33,8 +35,7 @@ before minimizing windows. Older builds can restart the desktop on systems
 using software rendering.
 
 [Try the five-minute Linux test](docs/TESTING.md) and tell us how it went,
-even if everything worked. The published 1.0.0 Flatpak and this development
-branch have [different application IDs](docs/DISTRIBUTION.md#application-identity-and-channel).
+even if everything worked. The stable and beta Flatpaks have [different application IDs](docs/DISTRIBUTION.md#application-identity-and-channel).
 
 Please [report bugs](https://github.com/fagioli/FeedLizard-COSMIC/issues) with
 your distribution, desktop, package and steps to reproduce the problem.
@@ -50,7 +51,7 @@ your panel or dock. Open the menu to jump to Unread, choose a folder or
 refresh feeds. When the reader closes, the badge clears and the menu offers
 to launch it again.
 
-Starting with **Beta 3**, the **.deb** includes both the reader and the
+The **.deb** includes both the reader and the
 applet. If you use the Flatpak reader, [install the applet separately on the host](docs/APPLET.md#flatpak-reader).
 You choose whether to add it to your panel in COSMIC Settings.
 
@@ -79,10 +80,57 @@ window to use a single pane. Switch between **Scroll** and **Pages**, or open
 the space available. Change the text size from 80% to 160% and choose the system,
 light or dark appearance in **Preferences**.
 
+### Reading features in 1.1 Beta 1
+
+[Back up your library](docs/DISTRIBUTION.md#repository-retention-and-rollback)
+before trying this build. It upgrades the database to schema 8. Keep a
+separate copy if you want to return to the 1.0 release.
+
+- **Magazine view** (V) arranges articles in cards that adapt to the window.
+  Choose the layout button beside search to switch views. The compact list
+  is the default and FeedLizard remembers your choice. Use the arrow keys to
+  move between cards, Enter to read, and Esc to return to the grid.
+- **Smart folders** (Ctrl+Shift+F) keep a set of filters in the sidebar.
+  For example, open Unread, choose the sliders beside the search box, enter
+  `Linux`, choose **Last 7 days**, and name it *Linux digest*. Choose **Save & Apply**.
+  Leave the name blank to apply filters temporarily. Use the sliders again
+  to edit or delete a saved folder. The × beside the summary clears the view
+  without deleting it.
+- **Today** (Ctrl+5) shows stories from the current local calendar day, newest
+  first. It uses the publication date, then the update or arrival time if needed.
+- **Read Later** (Ctrl+6) keeps stories in the order you saved them, newest
+  first. Press **L**, select the bookmark, or use the article’s context menu.
+  Reading a saved story leaves it in the list. Stars work independently.
+- **Continue Reading** (Ctrl+4) shows unfinished stories with progress bars.
+  New reading activity moves a story to the top on your next visit. Select
+  **Resume full article** to fetch a publisher’s page and return to your place.
+- In **Preferences** (Ctrl+,), choose serif or sans serif, adjust line spacing
+  and margins, or switch the page to sepia. You can also open these options
+  from **… → Aa** while reading.
+- In **Book View** (F11), select **Contents** on articles with headings
+  to jump to a section. Esc closes Contents first. Wide windows also show
+  the estimated reading time left in longer stories.
+
+Filters match all selected conditions. You can limit results to one feed or
+folder and combine Unread, Starred and Read Later. Dates follow your local
+calendar and include today. Keywords use the same word prefixes as search.
+Typing in the search bar still searches the whole library. Clear the search
+to return to your filter. Smart folders organize matching articles on this
+device without moving subscriptions or keeping articles past normal cleanup.
+
+### Reading offline
+
 For a feed that only includes a summary, choose **Full article** to fetch the
 publisher’s page. You can switch back to **Feed text**. Offline, you can
 search and read the text saved from feeds. Full articles and uncached images
 may need a connection.
+
+In 1.1 Beta 1, saving to **Read Later** keeps the feed entry and
+attempts to fetch the publisher’s page for offline reading. **Full text offline**
+means the extracted article is on this device. **Saved from feed** means only
+the feed entry is available. Choose **Full article** when online to try again.
+Images may still need a connection. Removing the bookmark discards its offline
+copy. Unsubscribing removes the feed’s articles, including saved ones.
 
 ### Keyboard shortcuts
 
@@ -91,6 +139,7 @@ neighboring article directly.
 
 | Keys | Action |
 | --- | --- |
+| V | Switch between list and magazine views (1.1 beta) |
 | J / K | Move to the next or previous article |
 | Enter | Open the selection |
 | S / M | Toggle the selected article’s star or read status |
@@ -100,8 +149,12 @@ neighboring article directly.
 | ← / → | Turn pages in Pages or Book View |
 | Ctrl+Plus / Ctrl+Minus / Ctrl+0 | Enlarge, reduce or reset article text |
 | Ctrl+F or / | Search all articles |
+| Ctrl+Shift+F | Filter articles or edit a smart folder (1.1 beta) |
 | R or Ctrl+R | Refresh feeds |
 | Ctrl+1 / Ctrl+2 / Ctrl+3 | Open Unread, Library or Starred |
+| Ctrl+4 | Open Continue Reading (1.1 beta) |
+| Ctrl+5 / Ctrl+6 | Open Today or Read Later (1.1 beta) |
+| L | Save to or remove from Read Later (1.1 beta) |
 | Ctrl+N / Ctrl+D | Add a feed or open Discover Feeds |
 | Ctrl+O | Import OPML |
 | Ctrl+, | Open Preferences |

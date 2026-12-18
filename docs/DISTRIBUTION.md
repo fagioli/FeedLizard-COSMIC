@@ -234,20 +234,26 @@ when you upgrade. Each format has its own library.
 
 | Installation | Library folder |
 | --- | --- |
-| Flatpak from this branch | `~/.var/app/io.github.fagioli.FeedLizard-COSMIC/data/feedlizard/` |
+| Flatpak 1.1 Beta 1 | `~/.var/app/io.github.fagioli.FeedLizard-COSMIC/data/feedlizard/` |
 | Flatpak 1.0.0 | `~/.var/app/io.github.feedlizard.FeedLizard/data/feedlizard/` |
 | Native package or source build | `~/.local/share/feedlizard/` or `$XDG_DATA_HOME/feedlizard/` if set |
 
 If you set `FEEDLIZARD_DB_PATH`, back up that file and any accompanying
 `-wal` and `-shm` files instead.
 
-FeedLizard 1.0, RC1 and RC2 use schema 5. Upgrading from either release candidate keeps that format.
-Opening a beta library upgrades it to schema 5 on first launch.
-It adds local reading positions and an index for unread counts. Beta 4 opens
-schema 4 and cannot read schema 5. To downgrade, quit FeedLizard, set the
+**FeedLizard 1.1 Beta 1 upgrades the library to schema 8.** It adds a
+sequence number for saved positions so Continue Reading can sort by recent
+activity. It also adds a device-local Read Later queue with offline text
+and a date index for Today. Schema 8 stores smart folder rules locally.
+Upgrades preserve existing positions, but older versions did not record
+their order. Those entries appear after new reading activity.
+
+FeedLizard 1.0, RC1 and RC2 use schema 5. Beta 4 uses schema 4.
+These versions cannot open schema 8. To downgrade, quit FeedLizard, set the
 upgraded library aside, and restore the original backup before starting the
 older version. That backup only includes changes made before the upgrade.
-OPML and Nostr backups omit articles, reading history and stars.
+OPML and Nostr backups omit articles, reading history, stars, Read Later
+and smart folders.
 
 Flatpak/OSTree provides normal deployment rollback (`flatpak update --commit=…`
 when the commit is still present). FeedLizard does not add a rollback system and

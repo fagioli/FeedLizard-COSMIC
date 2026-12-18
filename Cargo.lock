@@ -2023,7 +2023,7 @@ dependencies = [
 
 [[package]]
 name = "feedlizard-app"
-version = "1.0.0"
+version = "1.1.0-beta.1"
 dependencies = [
  "ashpd 0.14.3",
  "dirs",
@@ -2038,6 +2038,7 @@ dependencies = [
  "image",
  "jiff 1.1.1",
  "libcosmic",
+ "serde_json",
  "tempfile",
  "tokio",
  "url",
@@ -2047,7 +2048,7 @@ dependencies = [
 
 [[package]]
 name = "feedlizard-applet"
-version = "1.0.0"
+version = "1.1.0-beta.1"
 dependencies = [
  "feedlizard-integration",
  "futures-util",
@@ -2069,6 +2070,7 @@ dependencies = [
  "serde_json",
  "unicode-normalization",
  "url",
+ "web_atoms",
 ]
 
 [[package]]
@@ -2147,6 +2149,7 @@ version = "0.1.0"
 dependencies = [
  "ego-tree",
  "scraper",
+ "serde",
  "url",
 ]
 

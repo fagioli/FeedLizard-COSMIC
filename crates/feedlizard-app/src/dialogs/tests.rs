@@ -102,6 +102,7 @@ fn preferences_clamp_and_round_zoom_and_ignore_invalid_intervals() {
         &mut dialogs,
         Msg::Settings {
             text_size: 100,
+            style: Default::default(),
             appearance: 0,
             refresh_minutes: 0,
         },
@@ -239,4 +240,38 @@ fn folder_editor_uses_the_database_character_limit() {
     assert!(
         matches!(effects.as_slice(), [Effect::Storage(Storage::CreateFolder(name))] if name == &label)
     );
+}
+
+#[test]
+fn temporary_filters_are_distinct_from_saving_and_deleting() {
+    let mut dialogs = Dialogs::default();
+    dialogs.open_filters(Box::default(), &[], &[], &[]);
+    assert!(send(&mut dialogs, Msg::Submit).is_empty());
+    send(&mut dialogs, Msg::Rule(Rule::Unread(true)));
+    send(&mut dialogs, Msg::Rule(Rule::Period(2)));
+    let effects = send(&mut dialogs, Msg::Submit);
+    let [Effect::Filter(folder)] = effects.as_slice() else {
+        panic!()
+    };
+    assert!(folder.id.is_none() && folder.filter.unread && folder.filter.days == 7);
+    dialogs.open_filters(folder.clone(), &[], &[], &[]);
+    send(&mut dialogs, Msg::Rule(Rule::Name("  This week  ".into())));
+    let effects = send(&mut dialogs, Msg::Submit);
+    let [Effect::Storage(Storage::SaveSmart(saved))] = effects.as_slice() else {
+        panic!()
+    };
+    assert_eq!(saved.name, "This week");
+    let mut entry = saved.clone();
+    entry.id = Some(6);
+    dialogs.open_filters(folder.clone(), &[], &[], &[*entry.clone()]);
+    send(&mut dialogs, Msg::Rule(Rule::Name("THIS WEEK".into())));
+    assert!(send(&mut dialogs, Msg::Submit).is_empty());
+    assert!(dialogs.is_open());
+    send(&mut dialogs, Msg::Close);
+    dialogs.open_filters(entry, &[], &[], &[]);
+    assert!(send(&mut dialogs, Msg::Rule(Rule::Delete)).is_empty());
+    assert!(matches!(
+        send(&mut dialogs, Msg::Submit).as_slice(),
+        [Effect::Storage(Storage::DeleteSmart(6))]
+    ));
 }

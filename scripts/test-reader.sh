@@ -60,6 +60,23 @@ xdotool type 'testjkm'
 sleep 0.5
 expect_sql "SELECT is_read || is_starred $story" 11
 xdotool key Escape
+# Cross both the magazine heading and sidebar breakpoints with search active.
+sleep 0.5
+xdotool key v
+sleep 0.5
+xdotool key ctrl+f
+sleep 0.5
+timeout 15 xdotool windowsize --sync "$window" 420 620
+sleep 0.5
+timeout 15 xdotool windowsize --sync "$window" 1180 780
+sleep 0.5
+xdotool type 'vsm'
+sleep 0.5
+expect_sql "SELECT is_read || is_starred $story" 11
+xdotool key Escape
+sleep 0.5
+xdotool key v
+sleep 0.5
 timeout 15 xdotool windowsize --sync "$window" 420 620
 forward --add-feed
 sleep 0.5

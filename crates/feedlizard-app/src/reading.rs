@@ -2,6 +2,9 @@
 //! The article pane owns presentation state. The application handles storage,
 //! network, clipboard and window operations in response to `Effect`.
 mod pages;
+mod scroll;
+mod style;
+pub use style::{Density, ReaderStyle};
 
 use std::{
     borrow::Cow,
@@ -28,11 +31,15 @@ pub enum Msg {
     Back,
     Read,
     Star,
+    Later,
     Copy,
     Original,
     Link(String),
     FullText,
     Tools,
+    Contents,
+    Jump(usize),
+    Preferences,
     Scroll,
     Pages,
     Book,
@@ -41,7 +48,8 @@ pub enum Msg {
     Next,
     Up,
     Down,
-    Progress(f32),
+    Viewport(scroll::Session, cosmic::iced::widget::scrollable::Viewport),
+    Progress(scroll::Session, f32),
     Wheel(cosmic::iced::mouse::ScrollDelta),
 }
 
@@ -51,6 +59,7 @@ pub enum Effect {
     Back,
     Read,
     Star,
+    Later,
     Copy(String),
     Open(String),
     Extract { id: String, url: String },
@@ -59,12 +68,14 @@ pub enum Effect {
     ScrollBy(f32),
     ScrollTo(f32),
     SaveZoom(u16),
+    Preferences,
 }
 
 pub struct Reading {
     pub article: Option<FullArticle>,
     pub book: bool,
     pub zoom: u16,
+    pub style: ReaderStyle,
     // The available width also depends on whether the sidebar is visible.
     pub compact: Cell<bool>,
     feed: Option<Story>,
@@ -74,9 +85,11 @@ pub struct Reading {
     loading: bool,
     failed: Option<String>,
     tools: bool,
+    contents: bool,
     paged: bool,
     progress: f32,
     scroll_height: Cell<f32>,
+    scroll: scroll::Tracker,
     pages: RefCell<pages::Layout>,
 }
 
@@ -86,6 +99,7 @@ impl Default for Reading {
             article: None,
             book: false,
             zoom: 100,
+            style: ReaderStyle::default(),
             compact: Cell::new(false),
             feed: None,
             full: None,
@@ -94,9 +108,11 @@ impl Default for Reading {
             loading: false,
             failed: None,
             tools: false,
+            contents: false,
             paged: false,
             progress: 0.,
             scroll_height: Cell::new(480.),
+            scroll: scroll::Tracker::default(),
             pages: RefCell::default(),
         }
     }
@@ -114,6 +130,8 @@ fn web_url(value: &str) -> bool {
 struct Story {
     doc: Document,
     meta: String,
+    sections: Vec<(usize, String)>,
+    words: usize,
 }
 
 impl Story {
@@ -188,6 +206,8 @@ impl Story {
             meta.push(format!("{} min read", words.div_ceil(220)));
         }
         Self {
+            sections: pages::sections(&doc),
+            words,
             doc,
             meta: meta.join("   ·   "),
         }
@@ -202,6 +222,7 @@ impl Reading {
         if let Some(current) = self.article.as_mut() {
             current.is_read = article.is_read;
             current.is_starred = article.is_starred;
+            current.later_id = article.later_id;
             if *current == article {
                 return Some(self.progress);
             }
@@ -219,6 +240,7 @@ impl Reading {
         // reader from a fullscreen window whose title bar is still hidden.
         *self = Self {
             zoom: self.zoom,
+            style: self.style,
             book: self.book,
             paged: self.book,
             ..Self::default()
@@ -231,6 +253,7 @@ impl Reading {
     pub fn clear(&mut self) {
         *self = Self {
             zoom: self.zoom,
+            style: self.style,
             ..Self::default()
         };
     }
@@ -263,7 +286,7 @@ impl Reading {
                 anchor: if self.paged {
                     pages.saved_anchor()
                 } else {
-                    None
+                    self.scroll.saved_anchor()
                 },
             },
         )
@@ -274,23 +297,55 @@ impl Reading {
         self.restore_position(feed);
     }
 
+    pub fn saved_source(&self, id: &str) -> Option<Document> {
+        self.article.as_ref().filter(|a| a.stable_id == id)?;
+        self.full.as_ref().map(|story| story.doc.clone())
+    }
+
+    /// Return true if the reader switched documents. A background download
+    /// can finish while a manual request for the same text is still pending.
+    pub fn attach_cached(&mut self, doc: Document, prefer_full: bool) -> bool {
+        let Some(article) = &self.article else {
+            return false;
+        };
+        if doc.blocks.is_empty() || self.full.is_some() {
+            return false;
+        }
+        self.full = Some(Story::new(article, doc));
+        self.failed = None;
+        let requested = std::mem::take(&mut self.loading);
+        if (prefer_full || requested) && !self.showing_full {
+            self.switch_document();
+            return true;
+        }
+        false
+    }
+
     fn restore_position(&mut self, saved: Option<ReadingPosition>) {
         let saved = saved.unwrap_or(ReadingPosition {
             paged: self.paged,
             ..Default::default()
         });
         self.paged = self.book || saved.paged;
+        self.scroll = scroll::Tracker::default();
         self.progress = saved.progress;
         let pages = self.pages.get_mut();
         *pages = pages::Layout::default();
         if self.paged {
-            pages.restore(saved.anchor, saved.progress);
+            // Forced Book View must not interpret a scroll bookmark as a byte offset.
+            pages.restore(
+                if saved.paged { saved.anchor } else { None },
+                saved.progress,
+            );
+        } else {
+            self.scroll.restore(saved.anchor);
         }
     }
 
     // Feed excerpts and extracted web pages are different documents. Keep
     // independent positions without re-fetching a site on startup.
     fn switch_document(&mut self) {
+        self.contents = false;
         let current = self.position().1;
         let other = self.alternate.replace(current);
         self.showing_full = !self.showing_full;
@@ -337,15 +392,45 @@ impl Reading {
         urls
     }
 
+    pub fn reflow(
+        &self,
+        session: &scroll::Session,
+        view: cosmic::iced::widget::scrollable::Viewport,
+    ) -> Option<cosmic::iced::Task<f32>> {
+        self.scroll_progress()?;
+        if !self.scroll.owns(session) {
+            return None;
+        }
+        self.scroll.changed(view)
+    }
+
     pub fn update(&mut self, msg: Msg) -> Effect {
         let Some(article) = self.article.as_ref() else {
             return Effect::None;
         };
         let url = || article.url.as_ref().filter(|u| web_url(u));
         match msg {
+            Msg::Contents | Msg::Back if self.contents => {
+                self.contents = false;
+                Effect::None
+            }
+            Msg::Contents if self.book && self.story().is_some_and(|s| s.sections.len() > 1) => {
+                self.contents = true;
+                self.tools = false;
+                Effect::None
+            }
+            Msg::Jump(anchor) if self.contents => {
+                self.pages.get_mut().jump(anchor);
+                self.contents = false;
+                Effect::None
+            }
+            Msg::Next | Msg::Previous | Msg::Up | Msg::Down | Msg::Wheel(_) if self.contents => {
+                Effect::None
+            }
             Msg::Back if !self.book => Effect::Back,
             Msg::Read => Effect::Read,
             Msg::Star => Effect::Star,
+            Msg::Later => Effect::Later,
             Msg::Copy => url().cloned().map_or(Effect::None, Effect::Copy),
             Msg::Original => url().cloned().map_or(Effect::None, Effect::Open),
             Msg::Link(target) if web_url(&target) => Effect::Open(target),
@@ -364,7 +449,9 @@ impl Reading {
                     url: link.clone(),
                 }
             }
+            Msg::Preferences => Effect::Preferences,
             Msg::Tools => {
+                self.contents = false;
                 self.tools = !self.tools;
                 Effect::None
             }
@@ -374,6 +461,7 @@ impl Reading {
                     self.paged = true;
                 }
                 self.book = !self.book;
+                self.contents = false;
                 self.tools = false;
                 Effect::Fullscreen(self.book)
             }
@@ -387,6 +475,7 @@ impl Reading {
                     self.pages.get_mut().seek(self.progress);
                     Effect::None
                 } else {
+                    self.scroll = scroll::Tracker::default();
                     self.progress = self.pages.get_mut().position();
                     Effect::ScrollTo(self.progress)
                 }
@@ -413,7 +502,9 @@ impl Reading {
                     Effect::ScrollBy(if forward { amount } else { -amount })
                 }
             }
-            Msg::Progress(value) if value.is_finite() && !self.book && !self.paged => {
+            Msg::Progress(session, value)
+                if self.scroll.owns(&session) && value.is_finite() && !self.book && !self.paged =>
+            {
                 self.progress = value.clamp(0., 1.);
                 Effect::None
             }
@@ -446,6 +537,21 @@ impl Reading {
         let mut height = size.height - 48.;
         if self.tools {
             controls = controls.push(self.tools(article, narrow));
+            height -= 44.;
+        }
+        if !self.contents
+            && size.width < 680.
+            && let Some(percent) = self.resume_full_percent()
+        {
+            controls = controls.push(
+                widget::container(
+                    button::standard(format!("Resume full article · {percent}%"))
+                        .tooltip("Load from the publisher and return to your place")
+                        .on_press(Msg::FullText),
+                )
+                .center_x(Length::Fill)
+                .height(44),
+            );
             height -= 44.;
         }
         if let Some(error) = &self.failed {
@@ -488,11 +594,30 @@ impl Reading {
         }
         if self.book {
             bar = bar.push(
-                button::standard("Exit Book View")
-                    .leading_icon(icon::from_name("view-restore-symbolic"))
-                    .tooltip("Return to your library (Esc)")
-                    .on_press(Msg::Back),
+                button::standard(if self.contents {
+                    "Back to article"
+                } else {
+                    "Exit Book View"
+                })
+                .leading_icon(icon::from_name("view-restore-symbolic"))
+                .tooltip(if self.contents {
+                    "Back to article (Esc)"
+                } else {
+                    "Return to your library (Esc)"
+                })
+                .on_press(Msg::Back),
             );
+            if !self.contents && self.story().is_some_and(|s| s.sections.len() > 1) {
+                let contents = if width < 620. {
+                    action("view-list-symbolic", "Contents", Msg::Contents)
+                } else {
+                    button::text("Contents")
+                        .leading_icon(crate::symbols::symbol("view-list-symbolic"))
+                        .on_press(Msg::Contents)
+                        .into()
+                };
+                bar = bar.push(contents);
+            }
         } else {
             for (label, selected, msg) in [
                 ("Scroll", !self.paged, Msg::Scroll),
@@ -517,10 +642,22 @@ impl Reading {
         }
         bar = bar.push(widget::space().width(Length::Fill));
         let has_url = article.url.as_ref().is_some_and(|u| web_url(u));
-        if width >= 580. && has_url {
-            bar = bar.push(self.full_button());
-        } else if width >= 440. && has_url {
-            bar = bar.push(self.full_icon());
+        if has_url && !self.contents {
+            if width >= 680.
+                && let Some(percent) = self.resume_full_percent()
+            {
+                bar = bar.push(
+                    button::text(format!("Resume full article · {percent}%"))
+                        .tooltip("Load from the publisher and return to your place")
+                        .on_press(Msg::FullText),
+                );
+            } else if self.resume_full_percent().is_none() {
+                if width >= 580. {
+                    bar = bar.push(self.full_button());
+                } else if width >= 440. {
+                    bar = bar.push(self.full_icon());
+                }
+            }
         }
         if width >= 440. {
             bar = bar.push(read_action(article));
@@ -532,6 +669,23 @@ impl Reading {
                 ));
             }
         }
+        let saved = article.later_id.is_some();
+        let label = if saved {
+            "Remove from Read Later (L)"
+        } else {
+            "Save to Read Later (L)"
+        };
+        bar = bar.push(
+            button::icon(crate::symbols::symbol(if saved {
+                "saved-symbolic"
+            } else {
+                "later-symbolic"
+            }))
+            .name(label)
+            .tooltip(label)
+            .selected(saved)
+            .on_press(Msg::Later),
+        );
         let (star, label) = if article.is_starred {
             ("starred-symbolic", "Unstar story")
         } else {
@@ -576,6 +730,12 @@ impl Reading {
                     .on_press(Msg::Zoom(0)),
             )
             .push(action("zoom-in-symbolic", "Larger text", Msg::Zoom(5)))
+            .push(
+                button::text("Aa")
+                    .padding([0, 6])
+                    .tooltip("Font, paper and spacing")
+                    .on_press(Msg::Preferences),
+            )
             .push(widget::space().width(Length::Fill));
         if narrow {
             row = row.push(read_action(article));
@@ -589,11 +749,25 @@ impl Reading {
                 ));
             }
             row = row.push(action("edit-copy-symbolic", "Copy article link", Msg::Copy));
-            if narrow {
+            if narrow && self.resume_full_percent().is_none() {
                 row = row.push(self.full_icon());
             }
         }
         widget::container(row).padding([4, 12]).height(44).into()
+    }
+
+    fn resume_full_percent(&self) -> Option<u8> {
+        if self.showing_full
+            || self.full.is_some()
+            || self.loading
+            || self.failed.is_some()
+            || !self.article.as_ref()?.url.as_deref().is_some_and(web_url)
+        {
+            return None;
+        }
+        self.alternate
+            .filter(|p| p.progress > 0. && p.progress < 1.)
+            .map(|p| feedlizard_storage::ResumePoint::new(p.progress, true).percent)
     }
 
     fn full_icon(&self) -> Element<'static, Msg> {
@@ -623,6 +797,8 @@ impl Reading {
         button::text(label)
             .tooltip(if self.showing_full {
                 "Show the original feed text"
+            } else if self.full.is_some() {
+                "Show full article"
             } else {
                 "Load the full article from the publisher"
             })
@@ -637,29 +813,32 @@ impl Reading {
         available: f32,
         images: &Images,
     ) -> Element<'a, Msg> {
-        let margin = margin(available);
-        let width = (available - 2. * margin as f32).clamp(100., 720.);
-        let typeface = Typeface::new(self.zoom, width);
+        let margin = self.style.margin(available);
+        let width = (available - 2. * margin as f32).clamp(100., self.style.max_width());
+        let typeface = Typeface::new(self.zoom, width, self.style);
         let header = widget::Column::new()
             .spacing(9)
             .push(
                 text::heading(article.feed_name.as_str())
-                    .class(theme::Text::Accent)
+                    .class(theme::Text::Color(self.style.link()))
                     .wrapping(Wrapping::WordOrGlyph),
             )
             .push(typeface.paragraph(PageStyle::Heading(1), article.title.as_str(), &[]))
             .push(text::body(story.meta.as_str()).wrapping(Wrapping::WordOrGlyph));
         let mut body = widget::Column::new()
             .spacing(18)
-            .max_width(720)
-            .push(header);
-        for block in story.doc.blocks.iter().skip(1) {
+            .max_width(self.style.max_width())
+            .push(widget::container(header).id(scroll::block_id(0)));
+        for (index, block) in story.doc.blocks.iter().enumerate().skip(1) {
             if let Some((style, text, links)) = block.as_text() {
-                body = body.push(typeface.paragraph(style, text, links));
+                body = body.push(
+                    widget::container(typeface.paragraph(style, text, links))
+                        .id(scroll::block_id(index)),
+                );
             } else if let Block::Image { url, alt } = block
                 && let Some(figure) = picture(images, url, alt, Length::Shrink)
             {
-                body = body.push(figure);
+                body = body.push(widget::container(figure).id(scroll::block_id(index)));
             }
         }
         if article.url.as_ref().is_some_and(|u| web_url(u)) {
@@ -675,6 +854,7 @@ impl Reading {
                     ),
             );
         }
+        let session = self.scroll.session();
         let scroll = widget::scrollable(
             widget::container(body)
                 .padding([18, margin])
@@ -683,14 +863,20 @@ impl Reading {
         .id("article")
         .name(article.title.as_str())
         .height(Length::Fill)
-        .on_scroll(|viewport| Msg::Progress(viewport.relative_offset().y));
+        .on_scroll(move |view| Msg::Viewport(session.clone(), view));
         widget::Column::new()
             .push(
                 widget::determinate_linear(self.progress)
                     .girth(2)
                     .width(Length::Fill),
             )
-            .push(scroll)
+            .push(cosmic::iced::widget::themer(
+                self.style.page_theme(),
+                widget::container(scroll)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .class(self.style.paper()),
+            ))
             .into()
     }
 }
@@ -708,16 +894,6 @@ fn read_action(article: &FullArticle) -> Element<'static, Msg> {
         action("mail-read-symbolic", "Mark unread", Msg::Read)
     } else {
         action("mail-unread-symbolic", "Mark read", Msg::Read)
-    }
-}
-
-fn margin(width: f32) -> u16 {
-    if width < 440. {
-        16
-    } else if width < 660. {
-        26
-    } else {
-        38
     }
 }
 
@@ -751,6 +927,7 @@ fn picture(images: &Images, url: &str, alt: &str, height: Length) -> Option<Elem
 
 #[derive(Clone, Copy, PartialEq)]
 struct Typeface {
+    style: ReaderStyle,
     zoom: u16,
     narrow: bool,
     body: Font,
@@ -759,11 +936,16 @@ struct Typeface {
 }
 
 impl Typeface {
-    fn new(zoom: u16, width: f32) -> Self {
+    fn new(zoom: u16, width: f32, style: ReaderStyle) -> Self {
         Self {
+            style,
             zoom,
             narrow: width < 430.,
-            body: font::default(),
+            body: if style.serif {
+                style::serif_font()
+            } else {
+                font::default()
+            },
             mono: font::mono(),
             bold: font::bold(),
         }
@@ -787,6 +969,12 @@ impl Typeface {
                 1.5,
             ),
             _ => (self.body, if self.narrow { 17. } else { 18. }, 1.52),
+        };
+        let leading = match (style, self.style.spacing) {
+            (PageStyle::Heading(_) | PageStyle::Code, _) => leading,
+            (_, Density::Compact) => 1.35,
+            (_, Density::Regular) => leading,
+            (_, Density::Relaxed) => 1.78,
         };
         (font, size * self.zoom as f32 / 100., leading)
     }
@@ -814,7 +1002,7 @@ impl Typeface {
             };
         }
         let mut spans: Vec<Span<'_, String>> = Vec::with_capacity(links.len() * 2 + 1);
-        let accent: cosmic::iced::Color = theme::active().cosmic().accent_text_color().into();
+        let accent = self.style.link();
         let fragment = |range: std::ops::Range<usize>| match &value {
             Cow::Borrowed(s) => {
                 let source: &'a str = s;
@@ -886,7 +1074,68 @@ mod tests {
             enclosure_type: None,
             is_read: true,
             is_starred: false,
+            later_id: None,
         }
+    }
+
+    #[test]
+    fn saved_article_opens_offline_at_its_own_position() {
+        let mut pane = Reading::default();
+        pane.open(article());
+        pane.resume(
+            Some(ReadingPosition {
+                progress: 0.2,
+                ..Default::default()
+            }),
+            Some(ReadingPosition {
+                progress: 0.6,
+                ..Default::default()
+            }),
+        );
+        pane.attach_cached(
+            feedlizard_reader::parse_feed_html("<p>Saved copy</p>", None).unwrap(),
+            true,
+        );
+        assert!(pane.showing_full && !pane.loading);
+        assert_eq!(pane.scroll_progress(), Some(0.6));
+        pane.update(Msg::FullText);
+        assert_eq!(pane.scroll_progress(), Some(0.2));
+        // Reopening the same bookmark must respect an explicit switch to feed text.
+        assert_eq!(pane.open(article()), Some(0.2));
+        assert!(!pane.attach_cached(
+            feedlizard_reader::parse_feed_html("<p>Saved copy</p>", None).unwrap(),
+            true,
+        ));
+        assert!(!pane.showing_full);
+        pane.update(Msg::FullText);
+        assert!(pane.showing_full && !pane.loading);
+    }
+
+    #[test]
+    fn full_text_resumes_only_after_request_and_styles_survive_navigation() {
+        let mut pane = Reading::default();
+        let style = ReaderStyle::parse("serif sepia relaxed compact");
+        pane.style = style;
+        pane.open(article());
+        pane.resume(
+            None,
+            Some(ReadingPosition {
+                progress: 0.47,
+                ..Default::default()
+            }),
+        );
+        assert_eq!(pane.resume_full_percent(), Some(47));
+        assert!(!pane.loading && !pane.showing_full);
+        assert!(matches!(pane.update(Msg::FullText), Effect::Extract { .. }));
+        assert_eq!(pane.resume_full_percent(), None);
+        assert!(pane.extracted(
+            "sample",
+            Ok(feedlizard_reader::parse_feed_html("<p>Complete article</p>", None).unwrap())
+        ));
+        assert_eq!(pane.scroll_progress(), Some(0.47));
+        pane.clear();
+        assert_eq!(pane.style, style);
+        assert_eq!(pane.resume_full_percent(), None);
     }
 
     #[test]
@@ -923,7 +1172,7 @@ mod tests {
         assert!(!pane.showing_full);
         assert_eq!(pane.update(Msg::FullText), Effect::DocumentChanged);
         assert!(pane.showing_full);
-        pane.update(Msg::Progress(0.42));
+        pane.update(Msg::Progress(pane.scroll.session(), 0.42));
         let mut updated = article();
         updated.is_starred = true;
         assert_eq!(pane.open(updated.clone()), Some(0.42));
@@ -940,15 +1189,15 @@ mod tests {
     fn mode_switches_do_not_fetch_or_reset_the_current_scroll() {
         let mut pane = Reading::default();
         pane.open(article());
-        pane.update(Msg::Progress(0.74));
+        pane.update(Msg::Progress(pane.scroll.session(), 0.74));
         assert_eq!(pane.scroll_progress(), Some(0.74));
         pane.update(Msg::Zoom(5));
         assert_eq!(pane.scroll_progress(), Some(0.74));
         assert_eq!(pane.update(Msg::Pages), Effect::None);
         assert_eq!(pane.scroll_progress(), None);
-        pane.update(Msg::Progress(0.));
+        pane.update(Msg::Progress(pane.scroll.session(), 0.));
         assert_eq!(pane.update(Msg::Scroll), Effect::ScrollTo(0.74));
-        pane.update(Msg::Progress(f32::NAN));
+        pane.update(Msg::Progress(pane.scroll.session(), f32::NAN));
         assert_eq!(pane.update(Msg::Book), Effect::Fullscreen(true));
         assert_eq!(pane.update(Msg::Back), Effect::Fullscreen(false));
         assert_eq!(pane.update(Msg::Scroll), Effect::ScrollTo(0.74));
@@ -978,13 +1227,63 @@ mod tests {
                 blocks: vec![Block::Quote("Full text".into())]
             })
         ));
-        assert_eq!(pane.position().1.anchor, full.anchor);
+        assert_eq!(pane.position(), (true, full));
         assert!(pane.paged && !pane.book);
         pane.update(Msg::FullText);
         assert_eq!(pane.position(), (false, feed));
         pane.update(Msg::Pages);
         assert_eq!(pane.position().1.anchor, None);
         assert_eq!(pane.position().1.progress, 0.4);
+    }
+
+    #[test]
+    fn late_progress_cannot_move_a_different_story() {
+        let mut pane = Reading::default();
+        pane.open(article());
+        let pending = Msg::Progress(pane.scroll.session(), 0.8);
+        let mut next = article();
+        next.stable_id = "another".into();
+        pane.open(next);
+        pane.update(pending);
+        assert_eq!(pane.scroll_progress(), Some(0.));
+    }
+
+    #[test]
+    fn offline_copy_can_satisfy_an_in_flight_full_article_request() {
+        let mut pane = Reading::default();
+        pane.open(article());
+        pane.resume(
+            None,
+            Some(ReadingPosition {
+                progress: 0.55,
+                ..Default::default()
+            }),
+        );
+        assert!(matches!(pane.update(Msg::FullText), Effect::Extract { .. }));
+        pane.attach_cached(
+            feedlizard_reader::parse_feed_html("<p>Saved text</p>", None).unwrap(),
+            false,
+        );
+        assert!(!pane.extracted("sample", Err("offline".into())));
+        assert!(pane.showing_full && !pane.loading && pane.failed.is_none());
+        assert_eq!(pane.scroll_progress(), Some(0.55));
+    }
+
+    #[test]
+    fn book_view_does_not_read_a_scroll_bookmark_as_a_page_offset() {
+        let mut pane = Reading::default();
+        pane.open(article());
+        pane.update(Msg::Book);
+        pane.resume(
+            Some(ReadingPosition {
+                paged: false,
+                progress: 0.35,
+                anchor: Some(123456),
+            }),
+            None,
+        );
+        assert_eq!(pane.position().1.anchor, None);
+        assert_eq!(pane.position().1.progress, 0.35);
     }
 
     #[test]

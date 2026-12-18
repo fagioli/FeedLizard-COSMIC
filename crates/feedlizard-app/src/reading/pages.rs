@@ -59,6 +59,7 @@ pub(super) struct Layout {
     index: usize,
     anchor: usize,
     target: Option<f32>,
+    prior_progress: f32,
     wheel: Wheel,
 }
 
@@ -129,6 +130,24 @@ fn page_starts(pages: &[Page]) -> Vec<usize> {
             current
         })
         .collect()
+}
+
+// Use exactly the same non-whitespace byte offsets as the page splitter.
+// A section can land on a different page after resizing or changing fonts.
+pub(super) fn sections(doc: &Document) -> Vec<(usize, String)> {
+    let mut offset = 0;
+    let mut entries = Vec::new();
+    for block in &doc.blocks {
+        if let Some((style, value, _)) = block.as_text() {
+            if matches!(style, PageStyle::Heading(_)) && !value.trim().is_empty() {
+                entries.push((offset, value.to_owned()));
+            }
+            offset += text_length(value);
+        } else {
+            offset += 1;
+        }
+    }
+    entries
 }
 
 fn page_at(starts: &[usize], anchor: usize) -> usize {
@@ -263,6 +282,7 @@ impl Layout {
 
     fn reflow(&mut self, sheet: Sheet, story: &Story) {
         if self.sheet != Some(sheet) {
+            self.prior_progress = self.position();
             self.wheel = Wheel::default();
             self.pages = paginate(
                 &story.doc,
@@ -305,6 +325,7 @@ impl Layout {
     }
 
     pub(super) fn restore(&mut self, anchor: Option<u32>, progress: f32) {
+        self.prior_progress = progress;
         if let Some(anchor) = anchor {
             self.target = None;
             self.anchor = anchor as usize;
@@ -322,8 +343,29 @@ impl Layout {
         if let Some(target) = self.target {
             return target;
         }
+        // A byte anchor has no proportional meaning before the first layout
+        // or while the entire article fits on one page.
+        if self.starts.len() < 2 {
+            return if self.anchor == 0 {
+                0.
+            } else {
+                self.prior_progress
+            };
+        }
+        // An even-length book ends on a left/right pair. Count the pair
+        // as complete without discarding the exact text anchor.
+        if self.index > 0 && self.index + self.step() >= self.pages.len() {
+            return 1.;
+        }
         let end = self.starts.last().copied().unwrap_or_default().max(1);
         (self.anchor as f32 / end as f32).min(1.)
+    }
+
+    pub(super) fn jump(&mut self, anchor: usize) {
+        self.wheel = Wheel::default();
+        self.target = None;
+        self.anchor = anchor;
+        self.index = page_at(&self.starts, anchor) / self.step() * self.step();
     }
 
     pub(super) fn turn(&mut self, forward: bool) -> bool {
@@ -394,14 +436,16 @@ impl Reading {
         } else {
             size.width - 2. * outer as f32
         };
-        let margin = margin(column);
+        let margin = self.style.margin(column);
         // Reserve the running header, bottom navigation and paper margins.
-        let width = (column - 2. * margin as f32).clamp(96., 700.).floor();
+        let width = (column - 2. * margin as f32)
+            .clamp(96., self.style.max_width().min(700.))
+            .floor();
         let height = (size.height - 92. - 2. * SHEET_PAD as f32).max(96.).floor();
         let sheet = Sheet {
             width: width as u32,
             height: height as u32,
-            typeface: Typeface::new(self.zoom, width),
+            typeface: Typeface::new(self.zoom, width, self.style),
             spread,
         };
         let mut layout = self.pages.borrow_mut();
@@ -409,6 +453,45 @@ impl Reading {
         let count = layout.pages.len();
         let start = layout.index;
         let end = (start + layout.step()).min(count);
+        if self.contents {
+            let mut list = widget::Column::new()
+                .spacing(6)
+                .push(text::title2("Contents"))
+                .push(text::caption(format!("{} pages", count)))
+                .push(widget::space().height(10));
+            let current = story
+                .sections
+                .partition_point(|(anchor, _)| *anchor <= layout.anchor)
+                .saturating_sub(1);
+            for (i, (anchor, title)) in story.sections.iter().enumerate() {
+                let number = page_at(&layout.starts, *anchor) + 1;
+                let entry = widget::Row::new()
+                    .spacing(14)
+                    .align_y(Alignment::Center)
+                    .push(
+                        text::body(title.clone())
+                            .width(Length::Fill)
+                            .wrapping(Wrapping::WordOrGlyph),
+                    )
+                    .push(text::caption_heading(number.to_string()));
+                list = list.push(
+                    button::custom(entry)
+                        .name(title.clone())
+                        .width(Length::Fill)
+                        .padding([12, 14])
+                        .class(theme::Button::ListItem([10.; 4]))
+                        .selected(i == current)
+                        .on_press(Msg::Jump(*anchor)),
+                );
+            }
+            return widget::scrollable(
+                widget::container(list.max_width(600))
+                    .padding(24)
+                    .center_x(Length::Fill),
+            )
+            .height(Length::Fill)
+            .into();
+        }
         let mut row = widget::Row::new().spacing(GUTTER).height(Length::Fill);
         for (offset, page) in layout.pages[start..end].iter().enumerate() {
             let mut body = widget::Column::new().width(Length::Fill).spacing(GAP);
@@ -436,8 +519,8 @@ impl Reading {
             .padding([SHEET_PAD, margin])
             .width(width + 2. * margin as f32)
             .height(Length::Fill)
-            .class(theme::Container::Primary);
-            row = row.push(paper);
+            .class(self.style.paper());
+            row = row.push(cosmic::iced::widget::themer(self.style.page_theme(), paper));
         }
         let sheets = widget::container(row)
             .padding([0, outer])
@@ -467,7 +550,28 @@ impl Reading {
                     .tooltip("Next page")
                     .on_press_maybe((end < count).then_some(Msg::Next)),
             );
-        let heading = if size.width < 480. {
+        let nav = if self.book && size.width >= 660. && story.words >= 220 && count > 1 {
+            let left = (story.words * (count - start)).div_ceil(count * 220);
+            widget::Row::new()
+                .align_y(Alignment::Center)
+                .push(widget::space().width(Length::Fill))
+                .push(nav)
+                .push(
+                    widget::container(text::caption(if end != count {
+                        format!("About {left} min left")
+                    } else if end == start + 1 {
+                        "Last page".to_owned()
+                    } else {
+                        "Last spread".to_owned()
+                    }))
+                    .align_right(Length::Fill),
+                )
+        } else {
+            nav
+        };
+        let heading = if self.book && start > 0 && size.width >= 480. {
+            format!("{}   ·   {}", article.feed_name, article.title)
+        } else if size.width < 480. {
             article.feed_name.clone()
         } else {
             format!("{}   ·   {}", article.feed_name, story.meta)
@@ -489,7 +593,12 @@ impl Reading {
                     .center_y(36),
             )
             .push(content)
-            .push(widget::container(nav).center_x(Length::Fill).center_y(48))
+            .push(
+                widget::container(nav)
+                    .padding([0, 20])
+                    .center_x(Length::Fill)
+                    .center_y(48),
+            )
             .into()
     }
 }
@@ -580,6 +689,7 @@ mod tests {
                 height: 720,
                 spread,
                 typeface: Typeface {
+                    style: ReaderStyle::default(),
                     zoom: 100,
                     narrow: false,
                     body: Font::DEFAULT,
@@ -660,6 +770,38 @@ mod tests {
         assert_eq!(layout.index, 2);
         layout.wheel_at(swipe(20.), later);
         assert_eq!(layout.index, 1);
+    }
+
+    #[test]
+    fn contents_use_offsets_that_survive_reflow() {
+        let doc = feedlizard_reader::parse_feed_html(
+            "<h1>Title</h1><p>Two words</p><h2>Étape</h2>",
+            None,
+        )
+        .unwrap();
+        let entries = sections(&doc);
+        assert_eq!(
+            entries,
+            vec![(0, "Title".to_owned()), (13, "Étape".to_owned())]
+        );
+        let mut layout = five_pages(true);
+        layout.starts = vec![0, 4, 9, 13, 18];
+        layout.jump(entries[1].0);
+        assert_eq!(layout.index, 2);
+        assert_eq!(layout.saved_anchor(), Some(13));
+        assert_eq!(page_at(&[0, 7, 14, 19], layout.anchor), 1);
+    }
+
+    #[test]
+    fn last_pair_of_pages_is_complete_but_keeps_its_anchor() {
+        let mut layout = five_pages(true);
+        layout.starts.pop();
+        layout.pages.pop();
+        assert!(layout.turn(true));
+        assert_eq!(layout.position(), 1.);
+        assert_eq!(layout.saved_anchor(), Some(2));
+        assert!(layout.turn(false));
+        assert_eq!(layout.position(), 0.);
     }
 
     #[test]

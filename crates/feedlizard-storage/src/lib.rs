@@ -1,6 +1,8 @@
 mod backup;
 mod error;
+mod filters;
 mod models;
+pub use filters::{ArticleFilter, SmartFolder};
 mod schema;
 
 pub use error::StorageError;
@@ -462,7 +464,15 @@ impl Library {
     ) -> Result<usize, StorageError> {
         let transaction = self.connection.transaction().map_err(sqlite)?;
         let changed = match scope {
+            ArticleScope::Filtered(filter) => {
+                let mut values = vec![Value::Integer(now)];
+                let sql=filter.selection(&mut values)?;
+                transaction.execute(&format!("UPDATE articles SET is_read=1,modified_at=? WHERE is_read=0 AND rowid IN ({sql})"),params_from_iter(values))
+            }
             ArticleScope::Library | ArticleScope::Unread => transaction.execute("UPDATE articles SET is_read=1,modified_at=?1 WHERE is_read=0", [now]),
+            ArticleScope::Today { start, end } => transaction.execute("UPDATE articles SET is_read=1,modified_at=?1 WHERE is_read=0 AND COALESCE(published_at,updated_at,inserted_at)>=?2 AND COALESCE(published_at,updated_at,inserted_at)<?3", params![now,start,end]),
+            ArticleScope::Later => transaction.execute("UPDATE articles SET is_read=1,modified_at=?1 WHERE is_read=0 AND stable_id IN (SELECT article_id FROM read_later)", [now]),
+            ArticleScope::Continue => transaction.execute("UPDATE articles SET is_read=1,modified_at=?1 WHERE is_read=0 AND stable_id IN (SELECT article_id FROM unfinished)", [now]),
             ArticleScope::Starred => transaction.execute("UPDATE articles SET is_read=1,modified_at=?1 WHERE is_read=0 AND is_starred=1", [now]),
             ArticleScope::Feed(id) => transaction.execute("UPDATE articles SET is_read=1,modified_at=?1 WHERE is_read=0 AND feed_stable_id=?2", params![now,id]),
             ArticleScope::Folder(id) => transaction.execute("UPDATE articles SET is_read=1,modified_at=?1 WHERE is_read=0 AND feed_stable_id IN (SELECT stable_id FROM feeds WHERE folder_id=?2)", params![now,id]),
@@ -473,9 +483,22 @@ impl Library {
 
     pub fn unread_count(&self, scope: ArticleScope<'_>) -> Result<i64, StorageError> {
         let (sql, value): (&str, Option<Value>) = match scope {
+            ArticleScope::Filtered(filter) => {
+                let mut values = vec![];
+                let sql=filter.selection(&mut values)?;
+                return self.connection.query_row(&format!("SELECT count(*) FROM articles WHERE is_read=0 AND rowid IN ({sql})"),params_from_iter(values), |row| row.get(0)).map_err(sqlite);
+            }
             ArticleScope::Library | ArticleScope::Unread => {
                 ("SELECT count(*) FROM articles WHERE is_read=0", None)
             }
+            ArticleScope::Today { start, end } => return self.connection.query_row(
+                "SELECT count(*) FROM articles WHERE is_read=0 AND COALESCE(published_at,updated_at,inserted_at)>=?1 AND COALESCE(published_at,updated_at,inserted_at)<?2",
+                params![start,end], |row| row.get(0)).map_err(sqlite),
+            ArticleScope::Later => ("SELECT count(*) FROM articles WHERE is_read=0 AND stable_id IN (SELECT article_id FROM read_later)",None),
+            ArticleScope::Continue => (
+                "SELECT count(*) FROM articles WHERE is_read=0 AND stable_id IN (SELECT article_id FROM unfinished)",
+                None,
+            ),
             ArticleScope::Starred => (
                 "SELECT count(*) FROM articles WHERE is_read=0 AND is_starred=1",
                 None,
@@ -572,7 +595,7 @@ impl Library {
     ) -> Result<usize, StorageError> {
         let limit = batch_size.clamp(1, 10_000) as i64;
         let transaction = self.connection.transaction().map_err(sqlite)?;
-        let selection = "SELECT rowid FROM articles WHERE is_starred=0 AND retention_at < ?1 ORDER BY retention_at,stable_id LIMIT ?2";
+        let selection = "SELECT rowid FROM articles WHERE is_starred=0 AND NOT EXISTS (SELECT 1 FROM read_later r WHERE r.article_id=articles.stable_id) AND retention_at < ?1 ORDER BY retention_at,stable_id LIMIT ?2";
         transaction
             .execute(
                 &format!("DELETE FROM article_fts WHERE rowid IN ({selection})"),
@@ -595,7 +618,7 @@ impl Library {
         cutoff: i64,
     ) -> Result<usize, StorageError> {
         let transaction = self.connection.transaction().map_err(sqlite)?;
-        let selection = "SELECT rowid FROM articles WHERE feed_stable_id=?1 AND is_starred=0 AND retention_at < ?2";
+        let selection = "SELECT rowid FROM articles WHERE feed_stable_id=?1 AND is_starred=0 AND NOT EXISTS (SELECT 1 FROM read_later r WHERE r.article_id=articles.stable_id) AND retention_at < ?2";
         transaction
             .execute(
                 &format!("DELETE FROM article_fts WHERE rowid IN ({selection})"),
@@ -621,8 +644,27 @@ impl Library {
         let limit = limit.clamp(1, 200);
         let mut values = Vec::<Value>::new();
         let mut where_sql = String::from(" WHERE 1=1");
+        let mut order = "COALESCE(a.published_at,a.updated_at,a.inserted_at)";
+        let mut join = "";
+        let mut progress = "";
+        let mut later_join = "LEFT JOIN";
         match scope {
             ArticleScope::Library => {}
+            ArticleScope::Filtered(filter) => filter.conditions(&mut where_sql, &mut values)?,
+
+            ArticleScope::Today { start, end } => {
+                where_sql.push_str(&format!(" AND {order} >= ? AND {order} < ?"));
+                values.extend([Value::Integer(start), Value::Integer(end)]);
+            }
+            ArticleScope::Later => {
+                order = "r.id";
+                later_join = "JOIN";
+            }
+            ArticleScope::Continue => {
+                order = "p.reading_order";
+                join = " JOIN unfinished p ON p.article_id=a.stable_id";
+                progress = ",p.progress,p.full_text";
+            }
             ArticleScope::Unread => where_sql.push_str(" AND a.is_read=0"),
             ArticleScope::Starred => where_sql.push_str(" AND a.is_starred=1"),
             ArticleScope::Feed(id) => {
@@ -635,18 +677,26 @@ impl Library {
             }
         }
         if let Some(cursor) = cursor {
-            where_sql.push_str(" AND (COALESCE(a.published_at,a.updated_at,a.inserted_at) < ? OR (COALESCE(a.published_at,a.updated_at,a.inserted_at)=? AND a.stable_id < ?))");
+            where_sql.push_str(&format!(
+                " AND ({order} < ? OR ({order}=? AND a.stable_id < ?))"
+            ));
             values.push(cursor.before_timestamp.into());
             values.push(cursor.before_timestamp.into());
             values.push(cursor.before_id.clone().into());
         }
         values.push(((limit + 1) as i64).into());
         let sql = format!(
-            "SELECT a.stable_id,a.feed_stable_id,f.display_name,a.url,a.title,a.summary,a.published_at,a.updated_at,a.image_url,a.is_read,a.is_starred,COALESCE(a.published_at,a.updated_at,a.inserted_at) FROM articles a JOIN feeds f ON f.stable_id=a.feed_stable_id{where_sql} ORDER BY COALESCE(a.published_at,a.updated_at,a.inserted_at) DESC,a.stable_id DESC LIMIT ?"
+            "SELECT a.stable_id,a.feed_stable_id,f.display_name,a.url,a.title,a.summary,a.published_at,a.updated_at,a.image_url,a.is_read,a.is_starred,{order},CASE WHEN r.id IS NOT NULL THEN r.document IS NOT NULL END{progress} FROM articles a JOIN feeds f ON f.stable_id=a.feed_stable_id{join} {later_join} read_later r ON r.article_id=a.stable_id{where_sql} ORDER BY {order} DESC,a.stable_id DESC LIMIT ?"
         );
         let mut statement = self.connection.prepare(&sql).map_err(sqlite)?;
         let mut items = statement
-            .query_map(params_from_iter(values), map_projection)
+            .query_map(params_from_iter(values), |row| {
+                let mut item = map_projection(row)?;
+                if scope == ArticleScope::Continue {
+                    item.resume = Some(ResumePoint::new(row.get(13)?, row.get(14)?));
+                }
+                Ok(item)
+            })
             .map_err(sqlite)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(sqlite)?;
@@ -669,12 +719,75 @@ impl Library {
         let Some(query) = safe_fts_query(query) else {
             return Ok(Vec::new());
         };
-        let mut statement = self.connection.prepare("SELECT a.stable_id,a.feed_stable_id,f.display_name,a.url,a.title,a.summary,a.published_at,a.updated_at,a.image_url,a.is_read,a.is_starred,COALESCE(a.published_at,a.updated_at,a.inserted_at) FROM article_fts x JOIN articles a ON a.stable_id=x.article_id JOIN feeds f ON f.stable_id=a.feed_stable_id WHERE article_fts MATCH ?1 ORDER BY bm25(article_fts),(a.published_at IS NULL AND a.updated_at IS NULL),COALESCE(a.published_at,a.updated_at,a.inserted_at) DESC,a.stable_id DESC LIMIT ?2").map_err(|error| StorageError::Search(error.to_string()))?;
+        let mut statement = self.connection.prepare("SELECT a.stable_id,a.feed_stable_id,f.display_name,a.url,a.title,a.summary,a.published_at,a.updated_at,a.image_url,a.is_read,a.is_starred,COALESCE(a.published_at,a.updated_at,a.inserted_at),CASE WHEN r.id IS NOT NULL THEN r.document IS NOT NULL END FROM article_fts x JOIN articles a ON a.stable_id=x.article_id JOIN feeds f ON f.stable_id=a.feed_stable_id LEFT JOIN read_later r ON r.article_id=a.stable_id WHERE article_fts MATCH ?1 ORDER BY bm25(article_fts),(a.published_at IS NULL AND a.updated_at IS NULL),COALESCE(a.published_at,a.updated_at,a.inserted_at) DESC,a.stable_id DESC LIMIT ?2").map_err(|error| StorageError::Search(error.to_string()))?;
         statement
             .query_map(params![query, limit.clamp(1, 200) as i64], map_projection)
             .map_err(|error| StorageError::Search(error.to_string()))?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| StorageError::Search(error.to_string()))
+    }
+
+    /// A new queue entry gets its own generation, even after removal and re-saving.
+    pub fn set_read_later(&self, id: &str, save: bool) -> Result<Option<i64>, StorageError> {
+        if !save {
+            self.connection
+                .execute("DELETE FROM read_later WHERE article_id=?1", [id])
+                .map_err(sqlite)?;
+            return Ok(None);
+        }
+        self.connection.query_row(
+            "INSERT INTO read_later(article_id) VALUES (?1) ON CONFLICT(article_id) DO NOTHING RETURNING id",
+            [id], |row| row.get(0)).optional().map_err(sqlite)
+    }
+
+    pub fn store_offline(
+        &self,
+        id: &str,
+        generation: i64,
+        bytes: &[u8],
+    ) -> Result<bool, StorageError> {
+        self.write_offline(id, generation, bytes, true)
+    }
+
+    /// A slow automatic download may finish after a manual extraction.
+    /// Check both the bookmark generation and the empty slot in one write.
+    pub fn store_download_if_missing(
+        &self,
+        id: &str,
+        generation: i64,
+        bytes: &[u8],
+    ) -> Result<bool, StorageError> {
+        self.write_offline(id, generation, bytes, false)
+    }
+
+    fn write_offline(
+        &self,
+        id: &str,
+        generation: i64,
+        bytes: &[u8],
+        replace: bool,
+    ) -> Result<bool, StorageError> {
+        if bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 {
+            return Err(StorageError::InvalidInput("invalid offline document size"));
+        }
+        self.connection
+            .execute(
+                "UPDATE read_later SET document=?3 WHERE article_id=?1 AND id=?2 AND (?4 OR document IS NULL)",
+                params![id, generation, bytes, replace],
+            )
+            .map(|n| n == 1)
+            .map_err(sqlite)
+    }
+
+    pub fn offline_document(&self, id: &str) -> Result<Option<Vec<u8>>, StorageError> {
+        self.connection
+            .query_row(
+                "SELECT document FROM read_later WHERE article_id=?1 AND document IS NOT NULL",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sqlite)
     }
 
     pub fn reading_position(
@@ -701,10 +814,10 @@ impl Library {
         // A background refresh can prune the story before this save runs.
         self.connection
             .execute(
-                "INSERT INTO reading_positions(article_id, progress, paged, anchor, full_text)
-             SELECT stable_id, ?2, ?3, ?4, ?5 FROM articles WHERE stable_id=?1
+                "INSERT INTO reading_positions(article_id, progress, paged, anchor, full_text, reading_order)
+             SELECT stable_id, ?2, ?3, ?4, ?5, (SELECT COALESCE(MAX(reading_order),0)+1 FROM reading_positions) FROM articles WHERE stable_id=?1
              ON CONFLICT(article_id, full_text) DO UPDATE SET progress=excluded.progress,
-                paged=excluded.paged, anchor=excluded.anchor",
+                paged=excluded.paged, anchor=excluded.anchor, reading_order=excluded.reading_order",
                 params![
                     id,
                     position.progress,
@@ -718,7 +831,7 @@ impl Library {
     }
 
     pub fn full_article(&self, stable_id: &str) -> Result<FullArticle, StorageError> {
-        self.connection.query_row("SELECT a.stable_id,a.feed_stable_id,f.display_name,a.provider_id,a.url,a.title,a.author,a.summary,a.content,a.published_at,a.updated_at,a.image_url,a.image_source,a.enclosure_url,a.enclosure_type,a.is_read,a.is_starred,a.inserted_at FROM articles a JOIN feeds f ON f.stable_id=a.feed_stable_id WHERE a.stable_id=?1", [stable_id], map_full_article).optional().map_err(sqlite)?.ok_or(StorageError::NotFound("article"))
+        self.connection.query_row("SELECT a.stable_id,a.feed_stable_id,f.display_name,a.provider_id,a.url,a.title,a.author,a.summary,a.content,a.published_at,a.updated_at,a.image_url,a.image_source,a.enclosure_url,a.enclosure_type,a.is_read,a.is_starred,a.inserted_at,r.id FROM articles a JOIN feeds f ON f.stable_id=a.feed_stable_id LEFT JOIN read_later r ON r.article_id=a.stable_id WHERE a.stable_id=?1", [stable_id], map_full_article).optional().map_err(sqlite)?.ok_or(StorageError::NotFound("article"))
     }
 
     pub fn set_article_image(&self, stable_id: &str, image_url: &str) -> Result<(), StorageError> {
@@ -876,6 +989,7 @@ impl Library {
 
     pub fn stats(&self) -> Result<LibraryStats, StorageError> {
         Ok(LibraryStats {
+            read_later: count(&self.connection, "read_later")?,
             feeds: count(&self.connection, "feeds")?,
             folders: count(&self.connection, "folders")?,
             articles: count(&self.connection, "articles")?,
@@ -1136,6 +1250,8 @@ fn map_projection(row: &Row<'_>) -> rusqlite::Result<ArticleListItem> {
         is_unread: !row.get::<_, bool>(9)?,
         is_starred: row.get(10)?,
         sort_timestamp: row.get(11)?,
+        later: row.get(12)?,
+        resume: None,
     })
 }
 fn map_full_article(row: &Row<'_>) -> rusqlite::Result<FullArticle> {
@@ -1158,6 +1274,7 @@ fn map_full_article(row: &Row<'_>) -> rusqlite::Result<FullArticle> {
         enclosure_type: row.get(14)?,
         is_read: row.get(15)?,
         is_starred: row.get(16)?,
+        later_id: row.get(18)?,
     })
 }
 fn count(connection: &Connection, table: &str) -> Result<i64, StorageError> {

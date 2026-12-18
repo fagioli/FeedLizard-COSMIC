@@ -7,6 +7,7 @@ license = "MPL-2.0"
 publish = false
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 ego-tree = "0.11.0"
 scraper = { version = "0.27.0", default-features = false }
 url = "2.5.7"

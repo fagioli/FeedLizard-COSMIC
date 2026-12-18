@@ -384,7 +384,9 @@ pub(super) fn view(screen: &Screen) -> Element<'_, Msg> {
                     .into()
             }
         }
-        Screen::Settings(_) | Screen::Backup(_) => unreachable!("handled by parent"),
+        Screen::Filters(_) | Screen::Settings(_) | Screen::Backup(_) => {
+            unreachable!("handled by parent")
+        }
     }
 }
 
@@ -540,6 +542,16 @@ impl Dialogs {
                 let location = match &scope {
                     OwnedScope::Library | OwnedScope::Unread => "all feeds".to_string(),
                     OwnedScope::Starred => "Starred".to_string(),
+                    OwnedScope::Today => "Today".to_string(),
+                    OwnedScope::Later => "Read Later".to_string(),
+                    OwnedScope::Filtered(s) => {
+                        if s.id.is_some() {
+                            s.name.clone()
+                        } else {
+                            "these filtered results".to_string()
+                        }
+                    }
+                    OwnedScope::Continue => "Continue Reading".to_string(),
                     OwnedScope::Feed(id) => feed(id)
                         .map_or_else(|| "this feed".into(), |item| item.display_name.clone()),
                     OwnedScope::Folder(id) => {

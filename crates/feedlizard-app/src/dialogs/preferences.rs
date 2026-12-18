@@ -1,4 +1,5 @@
 use super::*;
+use crate::reading::{Density, ReaderStyle};
 use ashpd::desktop::file_chooser::{FileFilter, OpenFileRequest, SaveFileRequest};
 
 const MINUTES: [u32; 5] = [0, 15, 30, 60, 120];
@@ -8,6 +9,7 @@ const SUPPORT: Option<&str> = option_env!("FEEDLIZARD_SUPPORT_LIGHTNING_ADDRESS"
 
 pub(super) struct Settings {
     pub text_size: u16,
+    pub style: ReaderStyle,
     pub appearance: u8,
     pub refresh_minutes: u32,
 }
@@ -62,7 +64,7 @@ fn choice(
     label: &'static str,
     labels: &'static [&'static str],
     index: usize,
-    pick: fn(usize) -> Msg,
+    pick: impl Fn(usize) -> Msg + Send + Sync + 'static,
 ) -> Element<'static, Msg> {
     w::Row::new()
         .align_y(Alignment::Center)
@@ -84,6 +86,7 @@ impl Settings {
             .iter()
             .position(|minutes| *minutes == self.refresh_minutes)
             .unwrap_or_default();
+        let style = self.style;
         let size = w::Row::new()
             .align_y(Alignment::Center)
             .spacing(10)
@@ -96,6 +99,10 @@ impl Settings {
         let mut content = w::Column::new().spacing(12).width(Fill)
             .push(text::heading("Reader"))
             .push(choice("Appearance", &APPEARANCES, self.appearance.into(), Msg::Appearance))
+            .push(choice("Typeface", &["Sans serif", "Serif"], style.serif as usize, move |i| Msg::Style(ReaderStyle { serif: i==1, ..style })))
+            .push(choice("Paper", &["Match app", "Sepia"], style.sepia as usize, move |i| Msg::Style(ReaderStyle { sepia: i==1, ..style })))
+            .push(choice("Line spacing", &["Compact", "Regular", "Relaxed"], style.spacing as usize, move |i| Msg::Style(ReaderStyle { spacing: Density::ALL[i], ..style })))
+            .push(choice("Margins", &["Narrow", "Regular", "Wide"], style.margins as usize, move |i| Msg::Style(ReaderStyle { margins: Density::ALL[i], ..style })))
             .push(size)
             .push(w::slider(80u16..=160, self.text_size, Msg::TextSize).step(5u16))
             .push(w::divider::horizontal::light())
@@ -112,7 +119,7 @@ impl Settings {
             .push(text::caption("Encrypt your subscriptions with your own Nostr key."))
             .push(w::divider::horizontal::light())
             .push(text::heading("Keyboard shortcuts"))
-            .push(text::body("J / K   Next or previous article     Enter   Open\nM   Read or unread     S   Star     R   Refresh\n/   Search     Esc   Back     O   Open in browser\nF   Full article     F11   Book view     ← / →   Turn page\nCtrl + Shift + C   Copy article link"))
+            .push(text::body("J / K   Next or previous article     Enter   Open\nM   Read or unread     S   Star     R   Refresh\n/   Search     Esc   Back     O   Open in browser\nF   Full article     F11   Book view     ← / →   Turn page\nL   Save or remove from Read Later\nV   Switch list or magazine view\nCtrl + Shift + F   Filter articles\nCtrl + 4   Continue Reading\nCtrl + 5   Today     Ctrl + 6   Read Later\nCtrl + Shift + C   Copy article link"))
             .push(w::divider::horizontal::light())
             .push(text::heading(format!("FeedLizard {}", version())))
             .push(text::caption("Your library stays on this device. No account or telemetry."));
@@ -129,6 +136,10 @@ impl Settings {
 
     pub(super) fn update(&mut self, msg: Msg) -> Vec<Effect> {
         match msg {
+            Msg::Style(style) => {
+                self.style = style;
+                vec![Effect::Style(style)]
+            }
             Msg::TextSize(value) => {
                 self.text_size = (value.clamp(80, 160) + 2) / 5 * 5;
                 vec![Effect::TextSize(self.text_size)]

@@ -18,7 +18,15 @@ pub enum Command {
     RefreshAll,
     DiscoverArticleImages(Vec<(String, String)>),
     DiscoverFavicons(Vec<(String, String)>),
-    ExtractArticle { article_id: String, url: String },
+    ExtractArticle {
+        article_id: String,
+        url: String,
+    },
+    Download {
+        id: String,
+        generation: i64,
+        url: String,
+    },
 }
 
 #[derive(Debug)]
@@ -46,6 +54,11 @@ pub enum Event {
     RefreshComplete(Result<RefreshCounts, String>),
     ArticleImagesDiscovered(Vec<(String, String)>),
     FaviconsDiscovered(Vec<(String, String)>),
+    Downloaded {
+        id: String,
+        generation: i64,
+        document: Option<Document>,
+    },
     ArticleExtracted {
         article_id: String,
         document: Document,
@@ -62,6 +75,11 @@ impl Command {
     // image or extraction worker must not end a concurrent feed refresh.
     fn failed(self, error: String) -> Event {
         match self {
+            Self::Download { id, generation, .. } => Event::Downloaded {
+                id,
+                generation,
+                document: None,
+            },
             Self::RefreshAll => Event::RefreshComplete(Err(error)),
             Self::ExtractArticle { article_id, .. } => {
                 Event::ArticleExtractionFailed { article_id, error }
@@ -76,6 +94,7 @@ pub struct NetworkWorker {
     feeds: Sender<Command>,
     enrichment: Sender<Command>,
     reader: Sender<Command>,
+    offline: Sender<Command>,
 }
 
 impl NetworkWorker {
@@ -96,6 +115,7 @@ impl NetworkWorker {
                 feeds: start_worker("network"),
                 enrichment: start_worker("enrichment"),
                 reader: start_worker("extract"),
+                offline: start_worker("offline"),
             },
             event_receiver,
         )
@@ -106,6 +126,7 @@ impl NetworkWorker {
         // batch should never delay opening a story or refreshing the library.
         let sender = match command {
             Command::DiscoverArticleImages(_) | Command::DiscoverFavicons(_) => &self.enrichment,
+            Command::Download { .. } => &self.offline,
             Command::ExtractArticle { .. } => &self.reader,
             _ => &self.feeds,
         };
@@ -156,6 +177,30 @@ fn run(
         if let Command::ExtractArticle { article_id, url } = command {
             let event = extract(&runtime, &client, article_id, &url, &token);
             let _ = events.send(event);
+            continue;
+        }
+        if let Command::Download {
+            id,
+            generation,
+            url,
+        } = command
+        {
+            let document = match extract(&runtime, &client, id.clone(), &url, &token) {
+                Event::ArticleExtracted { document, .. }
+                    if document
+                        .blocks
+                        .iter()
+                        .any(|block| block.as_text().is_some()) =>
+                {
+                    Some(document)
+                }
+                _ => None,
+            };
+            let _ = events.send(Event::Downloaded {
+                id,
+                generation,
+                document,
+            });
             continue;
         }
         let library = match &mut connection {
@@ -272,7 +317,9 @@ fn run(
                 }
                 Event::FaviconsDiscovered(icons)
             }
-            Command::ExtractArticle { .. } => unreachable!("handled before opening the library"),
+            Command::Download { .. } | Command::ExtractArticle { .. } => {
+                unreachable!("handled before opening the library")
+            }
         };
         let _ = events.send(event);
     }

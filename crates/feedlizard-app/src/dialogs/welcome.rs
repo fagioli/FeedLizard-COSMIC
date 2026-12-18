@@ -211,6 +211,30 @@ pub fn empty(scope: &OwnedScope, searching: bool, has_articles: bool) -> Element
         )
     } else {
         match scope {
+            OwnedScope::Filtered(_) => (
+                "filters-symbolic",
+                "No matching articles",
+                "Try fewer keywords, a wider date range or another source.",
+                None,
+            ),
+            OwnedScope::Today => (
+                "today-symbolic",
+                "A quiet day so far",
+                "New articles dated today will appear here.",
+                Some(("Refresh Feeds", Msg::Refresh)),
+            ),
+            OwnedScope::Later => (
+                "later-symbolic",
+                "Save a story for later",
+                "Press L or choose the bookmark to keep an article here, even after you’ve read it.",
+                Some(("Browse Library", Msg::Library)),
+            ),
+            OwnedScope::Continue => (
+                "continue-symbolic",
+                "Nothing in progress",
+                "Scroll partway through a story or turn a page. You’ll find it here when you come back.",
+                Some(("Browse Library", Msg::Library)),
+            ),
             OwnedScope::Starred => (
                 "non-starred-symbolic",
                 "No starred articles",

@@ -200,7 +200,9 @@ pub fn image_cache() -> PathBuf {
 pub struct Preferences {
     dir: PathBuf,
     pub zoom: u16,
+    pub style: crate::reading::ReaderStyle,
     pub appearance: u8,
+    pub magazine: bool,
     pub refresh_minutes: u32,
 }
 
@@ -230,6 +232,8 @@ impl Preferences {
             _ => 0,
         };
         Self {
+            style: crate::reading::ReaderStyle::parse(&read("reader-style")),
+            magazine: read("article-layout") == "magazine",
             dir,
             zoom,
             appearance,
@@ -252,7 +256,12 @@ impl Preferences {
         };
         for (file, value) in [
             ("appearance", appearance.to_owned()),
+            (
+                "article-layout",
+                if self.magazine { "magazine" } else { "list" }.to_owned(),
+            ),
             ("reader-text-size", self.zoom.to_string()),
+            ("reader-style", self.style.encode()),
             ("refresh-minutes", self.refresh_minutes.to_string()),
         ] {
             let tmp = self.dir.join(format!(".{file}.{}", std::process::id()));
@@ -304,15 +313,22 @@ mod tests {
     fn preferences_roundtrip_and_bound_corrupt_values() {
         let path = std::env::temp_dir().join(format!("feedlizard-prefs-{}", std::process::id()));
         let mut p = Preferences::at(path.clone());
+        assert!(!p.magazine);
+        p.magazine = true;
         p.appearance = 1;
         p.zoom = 115;
+        p.style = crate::reading::ReaderStyle::parse("serif sepia relaxed compact");
         p.refresh_minutes = 30;
         p.save().unwrap();
         let p = Preferences::at(path.clone());
         assert_eq!((p.zoom, p.appearance, p.refresh_minutes), (115, 1, 30));
+        assert!(p.magazine);
+        std::fs::write(path.join("article-layout"), "unknown").unwrap();
+        assert_eq!(p.style.encode(), "serif sepia relaxed compact");
         std::fs::write(path.join("reader-text-size"), "900").unwrap();
         std::fs::write(path.join("refresh-minutes"), "1").unwrap();
         let p = Preferences::at(path.clone());
+        assert!(!p.magazine);
         assert_eq!((p.zoom, p.refresh_minutes), (160, 0));
         std::fs::remove_dir_all(path).unwrap();
     }

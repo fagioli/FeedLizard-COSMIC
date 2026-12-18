@@ -133,3 +133,19 @@ fn unicode_folder_and_feed_names_round_trip_at_the_character_limit() {
     assert_eq!(restored.list_folders().unwrap()[0].name, folder.name);
     assert_eq!(restored.feed(&id).unwrap().display_name, "📚".repeat(1000));
 }
+
+#[test]
+fn opml_sidebar_label_survives_refresh_and_can_be_reset() {
+    let mut library = db();
+    let input = format!(
+        "<opml><body><outline title='Microsoft' text='Microsoft' xmlUrl='{URL}'/></body></opml>"
+    );
+    library.import_opml(&input, 1).unwrap();
+    refresh(&mut library, 2, &xml("").replace("Example", "Source"));
+    let id = feed_id(URL);
+    let feed = library.feed(&id).unwrap();
+    assert_eq!(feed.display_name, "Microsoft");
+    assert_eq!(feed.publisher_name, "Source");
+    library.set_feed_custom_name(&id, None, 3).unwrap();
+    assert_eq!(library.feed(&id).unwrap().display_name, "Source");
+}

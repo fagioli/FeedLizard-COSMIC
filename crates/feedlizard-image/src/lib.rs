@@ -100,8 +100,9 @@ impl ImageLoader {
         validate_request(request)?;
         let path = self.cache.directory.join(cache_name(&request.url));
         let cached_path = path.clone();
+        let cache = Arc::clone(&self.cache);
         let cached_request = request.clone();
-        let hit = spawn_blocking(move || read_cached(&cached_path, &cached_request))
+        let hit = spawn_blocking(move || read_cached(&cache, &cached_path, &cached_request))
             .await
             .map_err(|error| ImageError::Cache(error.to_string()))?;
         if let Some(image) = hit {
@@ -112,7 +113,7 @@ impl ImageLoader {
         let cache = Arc::clone(&self.cache);
         let request = request.clone();
         spawn_blocking(move || {
-            let image = decode(&bytes, &request)?;
+            let image = cache.prepare(&bytes, &request)?;
             // A full disk or a read-only cache should not hide a valid image.
             let _ = cache.save(&path, &bytes);
             Ok(image)
@@ -150,7 +151,7 @@ impl ImageLoader {
     }
 }
 
-fn read_cached(path: &Path, request: &Request) -> Option<DecodedImage> {
+fn read_cached(cache: &DiskCache, path: &Path, request: &Request) -> Option<DecodedImage> {
     let file = fs::File::open(path).ok()?;
     let mut bytes = Vec::new();
     file.take(MAX_DOWNLOAD_BYTES as u64 + 1)
@@ -160,7 +161,7 @@ fn read_cached(path: &Path, request: &Request) -> Option<DecodedImage> {
         return None;
     }
     // Corrupt entries from previous versions get replaced after a good fetch.
-    decode(&bytes, request).ok()
+    cache.prepare(&bytes, request).ok()
 }
 
 struct DiskCache {
@@ -176,6 +177,36 @@ impl DiskCache {
         }
     }
 
+    // A new session can reuse the final crop without decoding a multi-megapixel
+    // original. Key by content so a replaced original cannot serve stale art.
+    fn prepare(&self, bytes: &[u8], request: &Request) -> Result<DecodedImage, ImageError> {
+        if request.fit != Fit::Cover || request.width > 640 || request.height > 640 {
+            return decode(bytes, request);
+        }
+        let name = format!(
+            "preview-v1-{}x{}-{}",
+            request.width,
+            request.height,
+            hashed_name(bytes)
+        );
+        let path = self.directory.join(name);
+        if let Some(image) = read_preview(&path, request) {
+            return Ok(image);
+        }
+
+        let image = decode(bytes, request)?;
+        let mut entry = Vec::with_capacity(image.rgba.len() + 32);
+        entry.extend_from_slice(&Sha256::digest(&image.rgba));
+        entry.extend_from_slice(&image.rgba);
+        let _ = self.save(&path, &entry);
+        Ok(image)
+    }
+
+    fn is_preview(path: &Path) -> bool {
+        path.file_name()
+            .is_some_and(|name| name.as_encoded_bytes().starts_with(b"preview-"))
+    }
+
     fn save(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         static SERIAL: AtomicU64 = AtomicU64::new(0);
         fs::create_dir_all(&self.directory)?;
@@ -188,7 +219,7 @@ impl DiskCache {
             let size = bytes.len() as u64;
             let mut remaining = self.remaining.lock().expect("cache space lock");
             if *remaining < size {
-                *remaining = self.make_space(size)?;
+                *remaining = self.make_space(size, Self::is_preview(path))?;
             }
             fs::rename(&temporary, path)?;
             *remaining -= size;
@@ -200,7 +231,7 @@ impl DiskCache {
         result
     }
 
-    fn make_space(&self, needed: u64) -> io::Result<u64> {
+    fn make_space(&self, needed: u64, previews_only: bool) -> io::Result<u64> {
         let mut entries = Vec::new();
         let mut total = 0_u64;
         for entry in fs::read_dir(&self.directory)? {
@@ -214,15 +245,22 @@ impl DiskCache {
                 continue;
             }
             total = total.saturating_add(metadata.len());
+            let preview = Self::is_preview(&path);
+            if previews_only && !preview {
+                continue;
+            }
             entries.push((
+                !preview,
                 metadata.modified().unwrap_or(std::time::UNIX_EPOCH),
                 metadata.len(),
                 path,
             ));
         }
         if total.saturating_add(needed) > MAX_DISK_CACHE_BYTES {
-            entries.sort_unstable_by_key(|entry| entry.0);
-            for (_, size, path) in entries {
+            // Prepared previews share the same byte budget. Reclaim them
+            // before evicting any originals used by the offline reader.
+            entries.sort_unstable_by_key(|entry| (entry.0, entry.1));
+            for (_, _, size, path) in entries {
                 if total <= MAX_DISK_CACHE_BYTES * 7 / 8 {
                     break;
                 }
@@ -307,8 +345,32 @@ fn cover(image: DynamicImage, width: u32, height: u32) -> DynamicImage {
     cropped.resize_exact(width, height, FilterType::Triangle)
 }
 
+fn read_preview(path: &Path, request: &Request) -> Option<DecodedImage> {
+    let mut file = fs::File::open(path).ok()?;
+    let size = request.width as usize * request.height as usize * 4;
+    if file.metadata().ok()?.len() != (size + 32) as u64 {
+        return None;
+    }
+    let mut checksum = [0; 32];
+    file.read_exact(&mut checksum).ok()?;
+    let mut rgba = vec![0; size];
+    file.read_exact(&mut rgba).ok()?;
+    if Sha256::digest(&rgba)[..] != checksum {
+        return None;
+    }
+    Some(DecodedImage {
+        width: request.width,
+        height: request.height,
+        rgba,
+    })
+}
+
 fn cache_name(url: &str) -> String {
-    let digest = Sha256::digest(url.as_bytes());
+    hashed_name(url.as_bytes())
+}
+
+fn hashed_name(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
     let mut name = String::with_capacity(digest.len() * 2 + ".image".len());
     for byte in digest {
         write!(&mut name, "{byte:02x}").expect("writing to a String cannot fail");
@@ -386,7 +448,7 @@ mod tests {
             fit: Fit::Contain,
         };
         fs::write(&path, b"partial").unwrap();
-        assert!(read_cached(&path, &request).is_none());
+        assert!(read_cached(&cache, &path, &request).is_none());
         let mut bytes = Cursor::new(Vec::new());
         DynamicImage::new_rgb8(8, 4)
             .write_to(&mut bytes, ImageFormat::Png)
@@ -394,8 +456,81 @@ mod tests {
         cache.save(&path, bytes.get_ref()).unwrap();
         assert!(!old.exists());
         assert!(*cache.remaining.lock().unwrap() > 0);
-        let hit = read_cached(&path, &request).unwrap();
+        let hit = read_cached(&cache, &path, &request).unwrap();
         assert_eq!((hit.width, hit.height), (8, 4));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn prepared_covers_follow_source_and_size_and_recover_from_corruption() {
+        let root = std::env::temp_dir().join(format!("feedlizard-previews-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let cache = DiskCache::new(root.clone());
+        let png = |red| {
+            let source = image::RgbaImage::from_pixel(32, 16, image::Rgba([red, 0, 0, 255]));
+            let mut data = Cursor::new(Vec::new());
+            DynamicImage::ImageRgba8(source)
+                .write_to(&mut data, ImageFormat::Png)
+                .unwrap();
+            data.into_inner()
+        };
+        let source = png(42);
+        let mut req = Request {
+            url: "https://example.com/topic.png".into(),
+            width: 16,
+            height: 12,
+            fit: Fit::Cover,
+        };
+        let first = cache.prepare(&source, &req).unwrap();
+        let path = fs::read_dir(&root).unwrap().next().unwrap().unwrap().path();
+        assert_eq!(read_preview(&path, &req).unwrap().rgba, first.rgba);
+        assert_eq!(cache.prepare(&source, &req).unwrap().rgba, first.rgba);
+        for data in [vec![0; first.rgba.len() + 32], vec![1; 10]] {
+            fs::write(&path, data).unwrap();
+            assert!(read_preview(&path, &req).is_none());
+            assert_eq!(cache.prepare(&source, &req).unwrap().rgba, first.rgba);
+            assert!(read_preview(&path, &req).is_some());
+        }
+        assert_eq!(cache.prepare(&png(98), &req).unwrap().rgba[0], 98);
+        req.width = 12;
+        req.height = 16;
+        let resized = cache.prepare(&source, &req).unwrap();
+        assert_eq!((resized.width, resized.height), (12, 16));
+        req.fit = Fit::Contain;
+        assert_eq!(cache.prepare(&source, &req).unwrap().height, 6);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cache_reclaims_previews_before_offline_originals() {
+        let root = std::env::temp_dir().join(format!("feedlizard-trim-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let cache = DiskCache::new(root.clone());
+        let original = root.join("original.image");
+        let preview = root.join("preview-v1-example.image");
+        fs::File::create(&original)
+            .unwrap()
+            .set_len(MAX_DISK_CACHE_BYTES / 2)
+            .unwrap();
+        fs::File::create(&preview)
+            .unwrap()
+            .set_len(MAX_DISK_CACHE_BYTES / 2)
+            .unwrap();
+        cache.save(&root.join("new.image"), b"new").unwrap();
+        assert!(original.exists());
+        assert!(!preview.exists());
+
+        // A derived crop alone must never displace an original, even in a
+        // cache filled by an older version with no previews to reclaim.
+        let cache = DiskCache::new(root.clone());
+        fs::File::create(&original)
+            .unwrap()
+            .set_len(MAX_DISK_CACHE_BYTES - 3)
+            .unwrap();
+        assert!(cache.save(&preview, b"preview").is_err());
+        assert!(original.exists());
+        assert!(!preview.exists());
         fs::remove_dir_all(root).unwrap();
     }
 

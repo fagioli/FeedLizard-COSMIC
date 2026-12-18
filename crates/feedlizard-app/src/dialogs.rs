@@ -1,6 +1,8 @@
 //! COSMIC dialogs. Dialog state lives here, while database, network and
 //! credential operations always go through the application's existing workers.
+mod filters;
 mod library;
+pub use filters::Rule;
 mod nostr;
 mod preferences;
 mod topics;
@@ -25,11 +27,13 @@ pub use welcome::{empty, reader_welcome, welcome};
 
 pub enum Effect {
     Storage(Storage),
+    Filter(Box<feedlizard_storage::SmartFolder>),
     Network(Network),
     Nostr(Nostr),
     Task(Task<Msg>),
     Toast(String),
     TextSize(u16),
+    Style(crate::reading::ReaderStyle),
     Appearance(u8),
     RefreshMinutes(u32),
     Library,
@@ -41,10 +45,12 @@ pub enum Msg {
     Add,
     Discover,
     NewFolder,
+    Rule(Rule),
     Manage(OwnedScope),
     Unsubscribe(String),
     Settings {
         text_size: u16,
+        style: crate::reading::ReaderStyle,
         appearance: u8,
         refresh_minutes: u32,
     },
@@ -66,6 +72,7 @@ pub enum Msg {
     Library,
     Refresh,
     TextSize(u16),
+    Style(crate::reading::ReaderStyle),
     Appearance(usize),
     Interval(usize),
     CopyAddress,
@@ -121,6 +128,7 @@ enum Screen {
         name: String,
     },
     Feed(library::EditFeed),
+    Filters(Box<filters::Editor>),
     Settings(preferences::Settings),
     Confirm {
         title: &'static str,
@@ -198,6 +206,7 @@ impl Dialogs {
 
     pub fn view(&self) -> Option<Element<'_, Msg>> {
         Some(match self.screen.as_ref()? {
+            Screen::Filters(editor) => editor.view(),
             Screen::Settings(settings) => settings.view(),
             Screen::Backup(backup) => backup.view(),
             screen => library::view(screen),
@@ -212,6 +221,10 @@ impl Dialogs {
     ) -> Vec<Effect> {
         match msg {
             Msg::Close => self.dismiss(),
+            Msg::Rule(rule) => return self.rule(rule),
+            Msg::Submit if matches!(self.screen, Some(Screen::Filters(_))) => {
+                return self.rule(Rule::Apply);
+            }
             Msg::Library => return vec![Effect::Library],
             Msg::Refresh => return vec![Effect::Refresh],
             Msg::Import | Msg::Export => {
@@ -240,11 +253,13 @@ impl Dialogs {
             }
             Msg::Settings {
                 text_size,
+                style,
                 appearance,
                 refresh_minutes,
             } => {
                 self.enqueue(Screen::Settings(preferences::Settings {
                     text_size,
+                    style,
                     appearance,
                     refresh_minutes,
                 }));
@@ -276,7 +291,11 @@ impl Dialogs {
             | Msg::ChooseCandidate(_)
             | Msg::Input(_)
             | Msg::Submit => return self.library_update(msg, feeds, folders),
-            Msg::TextSize(_) | Msg::Interval(_) | Msg::Appearance(_) | Msg::CopyAddress => {
+            Msg::Style(_)
+            | Msg::TextSize(_)
+            | Msg::Interval(_)
+            | Msg::Appearance(_)
+            | Msg::CopyAddress => {
                 if let Some(Screen::Settings(settings)) = self.screen.as_mut() {
                     return settings.update(msg);
                 }

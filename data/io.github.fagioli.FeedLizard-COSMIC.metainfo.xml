@@ -32,6 +32,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.1.0-beta.1" date="2026-12-18" type="development">
+      <description>
+        <p>Browse articles in Magazine view, save searches as smart folders and see today’s stories in one place.</p>
+        <p>Save stories for later and pick up where you left off with Continue Reading. Reading positions follow the text when you resize the window.</p>
+        <p>Back up your library before opening it in this beta. FeedLizard 1.0 cannot open an upgraded library.</p>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-12-17" type="stable">
       <description>
         <p>Browse 324 feeds across 21 topics, save articles for offline reading and pick up where you left off in Scroll or Pages.</p>
