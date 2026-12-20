@@ -365,6 +365,26 @@ fn read_preview(path: &Path, request: &Request) -> Option<DecodedImage> {
     })
 }
 
+/// Read the original encoded bytes only. Never fall back to a thumbnail
+/// or another network request when the cache has been cleared.
+pub fn cached_original(directory: &Path, url: &str) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    fs::File::open(directory.join(cache_name(url)))
+        .ok()?
+        .take(MAX_DOWNLOAD_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX_DOWNLOAD_BYTES {
+        return None;
+    }
+    let (w, h) = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()?;
+    (w > 0 && h > 0 && u64::from(w) * u64::from(h) <= MAX_SOURCE_PIXELS).then_some(bytes)
+}
+
 fn cache_name(url: &str) -> String {
     hashed_name(url.as_bytes())
 }

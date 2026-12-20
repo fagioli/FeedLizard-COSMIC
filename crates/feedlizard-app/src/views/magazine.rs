@@ -48,12 +48,14 @@ fn columns(width: f32) -> usize {
 }
 
 // Keep a long feed body out of the layout cache and avoid slicing UTF-8.
-fn excerpt(title: &str, summary: Option<&str>) -> String {
+pub(super) fn excerpt(title: &str, summary: Option<&str>) -> String {
     let Some(summary) = summary else {
         return String::new();
     };
     let snippet = summary.chars().take(600).collect::<String>();
-    let clean = snippet.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Older feed imports inserted a space for every inline HTML tag, even
+    // between a linked word and its punctuation. Repair cached previews too.
+    let clean = crate::reading::clean_preview(&snippet);
     let title = title.trim();
     if clean.eq_ignore_ascii_case(title) {
         return String::new();
@@ -75,10 +77,12 @@ impl FeedLizard {
             "Search results".to_string()
         } else {
             match &library.scope {
+                Scope::Morning => return widget::space().width(Fill).into(),
                 Scope::Today => library.day.strftime("%A, %B %-d").to_string(),
                 Scope::Library => "Library".into(),
                 Scope::Unread => "Unread".into(),
                 Scope::Starred => "Starred".into(),
+                Scope::History => "History".into(),
                 Scope::Continue => "Continue Reading".into(),
                 Scope::Later => "Read Later".into(),
                 Scope::Filtered(_) => return widget::space().width(Fill).into(),
@@ -111,13 +115,14 @@ impl FeedLizard {
             .width(Fill)
             .spacing(GAP)
             .padding([4., MARGIN]);
-        let feature =
-            side_by_side(size) && items.first().is_some_and(|i| i.thumbnail_url.is_some());
+        let feature = side_by_side(size) && !items.is_empty();
         let mut top = 4.;
         if feature {
             let lead = Card {
                 feature: true,
-                art_height: (width * 0.245).clamp(204., 322.) as u16,
+                art_height: (width * 0.245).clamp(220., 322.) as u16
+                    + if queue { 25 } else { 0 }
+                    + if items[0].resume.is_some() { 26 } else { 0 },
                 today,
                 queue,
             };
@@ -212,9 +217,9 @@ impl FeedLizard {
         if let Some(url) = item.thumbnail_url.as_deref() {
             let width = crate::media::cover_width(card.art_height, self.display_scale);
             Sensor::new(story)
-                .key((url.to_owned(), width))
+                .key((url.to_owned(), width, card.feature))
                 .anticipate(320.)
-                .on_show(move |_| Message::Cover(url.to_owned(), width))
+                .on_show(move |_| Message::Cover(url.to_owned(), width, card.feature))
                 // Sensor needs a hide callback to rearm on scroll-back.
                 .on_hide(Message::CoverHidden)
                 .into()
@@ -232,19 +237,65 @@ impl FeedLizard {
     ) -> Element<'static, Message> {
         let feature = card.feature;
         // Keep the headline in place while the cover arrives. A failed
-        // request falls back to the full text layout.
+        // request falls back to a typographic cover.
         let photo: Option<Element<'static, Message>> = if let Some(handle) = image {
             Some(
                 widget::image(handle.clone())
                     .width(Fill)
                     .height(f32::from(card.art_height))
-                    .content_fit(iced::ContentFit::Contain)
+                    .content_fit(if feature {
+                        iced::ContentFit::Contain
+                    } else {
+                        iced::ContentFit::Cover
+                    })
                     .border_radius(9.)
                     .into(),
             )
         } else if pending {
             Some(
                 widget::container(widget::space())
+                    .width(Fill)
+                    .height(f32::from(card.art_height))
+                    .class(theme::Container::Card)
+                    .into(),
+            )
+        } else if card.art_height > 0 {
+            // A typographic cover preserves the grid even for text-only publications.
+            let mut letter = item
+                .feed_name
+                .split_whitespace()
+                .filter_map(|part| part.chars().find(|ch| ch.is_alphanumeric()))
+                .take(2)
+                .flat_map(char::to_uppercase)
+                .collect::<String>();
+            if letter.is_empty() {
+                letter.push('¶');
+            }
+            let initials = widget::Column::new()
+                .align_x(Alignment::Center)
+                .spacing(5)
+                .push(
+                    widget::text(letter)
+                        .font(font::semibold())
+                        .size(if feature { 66. } else { 42. })
+                        .class(theme::Text::Accent),
+                )
+                .push(widget::divider::horizontal::light())
+                .push(
+                    widget::text(item.feed_name.clone())
+                        .size(13.)
+                        .ellipsize(limit(1))
+                        .center(),
+                );
+            let pattern = iced::widget::svg(iced::widget::svg::Handle::from_memory(
+                &include_bytes!("../../../../data/typographic-cover.svg")[..],
+            ))
+            .content_fit(iced::ContentFit::Cover)
+            .width(Fill)
+            .height(Fill);
+            let label = widget::container(widget::container(initials).max_width(172)).center(Fill);
+            Some(
+                widget::container(iced::widget::stack![pattern, label])
                     .width(Fill)
                     .height(f32::from(card.art_height))
                     .class(theme::Container::Card)
@@ -265,7 +316,7 @@ impl FeedLizard {
             .width(Fill)
             .push(Self::story_meta(item, card.today, card.queue))
             .push(
-                widget::text(item.title.clone())
+                widget::text(reading::headline(&item.title))
                     .font(font::semibold())
                     .size(headline)
                     .line_height(1.18)
@@ -275,7 +326,11 @@ impl FeedLizard {
         let summary = excerpt(&item.title, item.summary.as_deref());
         if !summary.is_empty() {
             let lines = if feature {
-                if card.art_height < 230 { 2 } else { 3 }
+                if card.art_height < 235 || card.queue || item.resume.is_some() {
+                    2
+                } else {
+                    3
+                }
             } else if photo.is_none() && card.art_height > 0 {
                 6
             } else {
@@ -318,6 +373,7 @@ impl FeedLizard {
         };
         let story = button::custom(body)
             .name(item.title.clone())
+            .description(super::accessible_story(item))
             .width(Fill)
             .padding(INSET)
             .class(theme::Button::ListItem([12.; 4]))
@@ -341,6 +397,11 @@ mod tests {
             "A new desktop"
         );
         assert_eq!(excerpt("Linux", Some(&"星".repeat(900))), "星".repeat(600));
+        assert_eq!(
+            excerpt("Linux", Some("See ( the review ) , then read more .")),
+            "See (the review), then read more."
+        );
+        assert_eq!(excerpt("Tools", Some("Using .NET 10")), "Using .NET 10");
     }
 
     #[test]

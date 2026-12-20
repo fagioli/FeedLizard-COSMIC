@@ -15,6 +15,7 @@ test -s "$share/icons/Cosmic/index.theme"
 cmp "$scripts/../data/io.github.feedlizard.FeedLizard.svg" "$share/icons/hicolor/scalable/apps/$app.svg"
 cmp "$scripts/../data/io.github.feedlizard.FeedLizard.png" "$share/icons/hicolor/512x512/apps/$app.png"
 grep -Fxq "Icon=$app" "$share/applications/$app.desktop"
+grep -Fq "x-scheme-handler/feedlizard;" "$share/applications/$app.desktop"
 database="$root/data/feedlizard/library.sqlite3"
 launcher=(flatpak run --user --file-forwarding "$app")
 # Exercise the document portal on both the first and the second invocation.

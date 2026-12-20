@@ -31,6 +31,12 @@ pub struct UnreadFolder {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IntegrationState {
     pub protocol_version: u16,
+    #[serde(default)]
+    pub headlines: Vec<String>,
+    #[serde(default)]
+    pub refreshing: bool,
+    #[serde(default)]
+    pub supports_later: bool,
     pub total_unread: i64,
     pub folders: Vec<UnreadFolder>,
 }
@@ -40,6 +46,7 @@ pub enum IntegrationAction {
     ActivateWindow(String),
     OpenFeedLizard,
     OpenUnread,
+    OpenLater,
     OpenFolder(i64),
     Refresh,
 }
@@ -55,6 +62,11 @@ pub enum IntegrationError {
 
 #[cfg(feature = "service")]
 pub fn read_state(path: &Path) -> Result<IntegrationState, IntegrationError> {
+    panel_state(path, 0)
+}
+
+#[cfg(feature = "service")]
+fn panel_state(path: &Path, flags: u8) -> Result<IntegrationState, IntegrationError> {
     let library = Library::open_read_only(path)
         .map_err(|error| IntegrationError::Storage(error.to_string()))?;
     let (total_unread, summary) = library
@@ -68,7 +80,27 @@ pub fn read_state(path: &Path) -> Result<IntegrationState, IntegrationError> {
             unread: folder.unread,
         })
         .collect();
+    let headlines = if flags & 1 != 0 {
+        library
+            .article_page(feedlizard_storage::ArticleScope::Unread, 3, None)
+            .map_err(|e| IntegrationError::Storage(e.to_string()))?
+            .items
+            .into_iter()
+            .map(|a| {
+                a.title
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(72)
+                    .collect()
+            })
+            .collect()
+    } else {
+        vec![]
+    };
     Ok(IntegrationState {
+        headlines,
+        refreshing: flags & 2 != 0,
+        supports_later: true,
         protocol_version: 1,
         total_unread,
         folders,
@@ -82,7 +114,18 @@ pub fn state_json(path: &Path) -> Result<String, IntegrationError> {
 }
 
 #[cfg(feature = "service")]
+type Flags = std::sync::Arc<std::sync::atomic::AtomicU8>;
+#[cfg(feature = "service")]
+fn panel_json(path: &Path, flags: &Flags) -> Result<String, IntegrationError> {
+    serde_json::to_string(&panel_state(
+        path,
+        flags.load(std::sync::atomic::Ordering::Acquire),
+    )?)
+    .map_err(|e| IntegrationError::Service(e.to_string()))
+}
+#[cfg(feature = "service")]
 struct IntegrationInterface {
+    flags: Flags,
     database_path: PathBuf,
     actions: mpsc::UnboundedSender<IntegrationAction>,
 }
@@ -91,7 +134,8 @@ struct IntegrationInterface {
 #[zbus::interface(name = "io.github.feedlizard.FeedLizard.Integration1")]
 impl IntegrationInterface {
     fn get_unread_state(&self) -> fdo::Result<String> {
-        state_json(&self.database_path).map_err(|error| fdo::Error::Failed(error.to_string()))
+        panel_json(&self.database_path, &self.flags)
+            .map_err(|error| fdo::Error::Failed(error.to_string()))
     }
 
     fn activate_window(&self, token: String) -> fdo::Result<()> {
@@ -105,6 +149,9 @@ impl IntegrationInterface {
         self.send(IntegrationAction::OpenFeedLizard)
     }
 
+    fn open_read_later(&self) -> fdo::Result<()> {
+        self.send(IntegrationAction::OpenLater)
+    }
     fn open_unread(&self) -> fdo::Result<()> {
         self.send(IntegrationAction::OpenUnread)
     }
@@ -146,11 +193,19 @@ impl IntegrationInterface {
 #[cfg(feature = "service")]
 #[derive(Clone)]
 pub struct IntegrationHandle {
+    flags: Flags,
     notifications: mpsc::Sender<()>,
 }
 
 #[cfg(feature = "service")]
 impl IntegrationHandle {
+    pub fn panel(&self, previews: bool, refreshing: bool) {
+        self.flags.store(
+            u8::from(previews) | (u8::from(refreshing) << 1),
+            std::sync::atomic::Ordering::Release,
+        );
+        self.notify_unread_changed();
+    }
     pub fn notify_unread_changed(&self) {
         let _ = self.notifications.try_send(());
     }
@@ -161,6 +216,8 @@ pub fn start_service(
     database_path: PathBuf,
     actions: mpsc::UnboundedSender<IntegrationAction>,
 ) -> Result<IntegrationHandle, IntegrationError> {
+    let flags = Flags::default();
+    let live = flags.clone();
     let (notifications, receiver) = mpsc::channel::<()>(1);
     thread::Builder::new()
         .name("feedlizard-integration".into())
@@ -169,10 +226,13 @@ pub fn start_service(
                 .enable_all()
                 .build()
                 .expect("integration runtime starts");
-            runtime.block_on(serve(database_path, actions, receiver));
+            runtime.block_on(serve(live, database_path, actions, receiver));
         })
         .map_err(|error| IntegrationError::Service(error.to_string()))?;
-    Ok(IntegrationHandle { notifications })
+    Ok(IntegrationHandle {
+        flags,
+        notifications,
+    })
 }
 
 #[cfg(feature = "service")]
@@ -191,6 +251,7 @@ async fn register(interface: IntegrationInterface) -> zbus::Result<Connection> {
 
 #[cfg(feature = "service")]
 async fn serve(
+    flags: Flags,
     database_path: PathBuf,
     actions: mpsc::UnboundedSender<IntegrationAction>,
     mut notifications: mpsc::Receiver<()>,
@@ -203,6 +264,7 @@ async fn serve(
     let mut retry = INITIAL;
     while !notifications.is_closed() && !actions.is_closed() {
         let interface = IntegrationInterface {
+            flags: flags.clone(),
             database_path: database_path.clone(),
             actions: actions.clone(),
         };
@@ -215,7 +277,7 @@ async fn serve(
             let mut previous = None;
             while !notifications.is_closed() && !actions.is_closed() {
                 let _ = notifications.try_recv();
-                let delivered = match state_json(&database_path) {
+                let delivered = match panel_json(&database_path, &flags) {
                     Ok(state) if previous.as_ref() == Some(&state) => true,
                     Ok(state) => {
                         let send = IntegrationInterface::unread_changed(&emitter, &state);
@@ -360,9 +422,12 @@ mod tests {
         let folder = library.create_folder("News", None, 1).unwrap();
         let (actions, mut received) = mpsc::unbounded_channel();
         let interface = IntegrationInterface {
+            flags: Flags::default(),
             database_path: path,
             actions,
         };
+        interface.open_read_later().unwrap();
+        assert_eq!(received.try_recv().unwrap(), IntegrationAction::OpenLater);
         interface.open_folder(folder.id).unwrap();
         assert_eq!(
             received.try_recv().unwrap(),
@@ -416,6 +481,12 @@ mod tests {
 
         let state = read_state(&path).unwrap();
         assert_eq!(state.total_unread, 36);
+        assert!(!state.refreshing && state.headlines.is_empty() && state.supports_later);
+        let preview = panel_state(&path, 3).unwrap();
+        assert!(preview.refreshing);
+        assert_eq!(preview.headlines.len(), 3);
+        assert!(preview.headlines.iter().all(|s| s.starts_with("Article ")));
+        assert!(panel_state(&path, 2).unwrap().headlines.is_empty());
         assert_eq!(state.folders.len(), SUMMARY_LIMIT);
         assert_eq!(state.folders[0].name, "Folder 7");
         let json = state_json(&path).unwrap();
@@ -435,6 +506,9 @@ mod tests {
     #[test]
     fn large_counts_serialize_without_truncation() {
         let state = IntegrationState {
+            headlines: vec![],
+            refreshing: false,
+            supports_later: true,
             protocol_version: 1,
             total_unread: 1_000_000,
             folders: vec![],

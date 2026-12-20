@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <title>FeedLizard</title>
+  <defs>
+    <linearGradient id="skin" x1="64" x2="64" y1="14" y2="116" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#BD84FF"/>
+      <stop offset="1" stop-color="#6E33D6"/>
+    </linearGradient>
+    <linearGradient id="crest" x1="33" x2="33" y1="6" y2="75" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#904CF1"/>
+      <stop offset="1" stop-color="#5425AB"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#crest)" d="M13 71 5.5 54C4 50 6 47 10 47l12 1-8-17c-2-4 1-7.5 5-6.5l17 4-2.5-17c-.5-4 3-6 6.5-4.5L66 20Z"/>
+  <path fill="#5322A5" d="M10 77c0-31 24-58 59-58 20 0 33 12 39 25 9 5 14 12 14 20 0 16-17 25-39 24-5 20-18 32-38 32-21 0-35-15-35-43Z"/>
+  <path fill="url(#skin)" d="M10 77C10 44 35 15 69 15c20 0 33 12 39 25 9 5 14 12 14 20 0 16-17 25-39 24-5 20-18 32-38 32-21 0-35-15-35-39Z"/>
+  <path fill="#D7BAFF" d="M76 68C90 72 109 72 122 60c0 16-17 25-39 24-1-6-3-12-7-16Z"/>
+  <path fill="#382050" d="M121.97 59C110 68 91 69 78 65c-4-1.5-6 3.5-2 5 15 6 35 4 45.65-6q.45-2 .32-5Z"/>
+  <ellipse cx="110" cy="52" rx="3" ry="3.5" fill="#4B2686"/>
+  <path d="m39 36 21 4" stroke="#271840" stroke-width="7" stroke-linecap="round"/>
+  <circle cx="77" cy="39.5" r="21.5" fill="#271840"/>
+  <circle cx="77" cy="39.5" r="15.5" fill="#FFFCF1"/>
+  <circle cx="81" cy="40.5" r="10" fill="#271840"/>
+  <circle cx="84" cy="36.5" r="3.6" fill="white"/>
+  <g stroke="#FFFFFF" stroke-width="9" stroke-linecap="round">
+    <path d="M30 56a37 37 0 0 1 37 37"/>
+    <path d="M30 74a19 19 0 0 1 19 19"/>
+  </g>
+  <circle cx="31" cy="92" r="6" fill="#FFFFFF"/>
+</svg>

@@ -144,15 +144,28 @@ pub fn welcome(size: Size) -> Element<'static, Msg> {
             "Bring your subscriptions and folders",
             Msg::Import,
             brief,
-        ))
-        .push(
-            w::container(
-                button::text("Restore from Nostr…")
-                    .leading_icon(w::icon::from_name("changes-prevent-symbolic"))
-                    .on_press(Msg::Nostr),
-            )
-            .center_x(Fill),
-        );
+        ));
+    let restore = button::text("Restore from Nostr…")
+        .leading_icon(w::icon::from_name("changes-prevent-symbolic"))
+        .on_press(Msg::Nostr);
+    let firefox = button::text("Connect Firefox…")
+        .leading_icon(w::icon::from_name("web-browser-symbolic"))
+        .on_press(Msg::Firefox);
+    let width = if layout.art == 0. {
+        size.width - 24.
+    } else {
+        size.width - layout.art - 88.
+    };
+    let links: Element<'static, Msg> = if width >= 388. {
+        w::Row::new().spacing(6).push(restore).push(firefox).into()
+    } else {
+        w::Column::new()
+            .align_x(Alignment::Center)
+            .push(restore)
+            .push(firefox)
+            .into()
+    };
+    content = content.push(w::container(links).center_x(Fill));
     let panel = w::container(w::scrollable(w::container(content).center_x(Fill))).center(Fill);
     if layout.art == 0. {
         return w::container(panel).padding([0, 12]).center(Fill).into();
@@ -201,7 +214,12 @@ pub fn reader_welcome() -> Element<'static, Msg> {
     w::container(body).center(Fill).padding(12).into()
 }
 
-pub fn empty(scope: &OwnedScope, searching: bool, has_articles: bool) -> Element<'static, Msg> {
+pub fn empty(
+    offline: bool,
+    scope: &OwnedScope,
+    searching: bool,
+    has_articles: bool,
+) -> Element<'static, Msg> {
     let (icon, title, hint, action) = if searching {
         (
             "system-search-symbolic",
@@ -217,6 +235,12 @@ pub fn empty(scope: &OwnedScope, searching: bool, has_articles: bool) -> Element
                 "Try fewer keywords, a wider date range or another source.",
                 None,
             ),
+            OwnedScope::Morning => (
+                "magazine-symbolic",
+                "Make it your edition",
+                "Right-click a feed, open Manage Feed and mark it as a favorite. Today’s stories will appear here.",
+                Some(("Browse Library", Msg::Library)),
+            ),
             OwnedScope::Today => (
                 "today-symbolic",
                 "A quiet day so far",
@@ -227,6 +251,12 @@ pub fn empty(scope: &OwnedScope, searching: bool, has_articles: bool) -> Element
                 "later-symbolic",
                 "Save a story for later",
                 "Press L or choose the bookmark to keep an article here, even after you’ve read it.",
+                Some(("Browse Library", Msg::Library)),
+            ),
+            OwnedScope::History => (
+                "document-open-recent-symbolic",
+                "Your reading history",
+                "Stories you open will appear here, most recent first.",
                 Some(("Browse Library", Msg::Library)),
             ),
             OwnedScope::Continue => (
@@ -247,6 +277,12 @@ pub fn empty(scope: &OwnedScope, searching: bool, has_articles: bool) -> Element
                 "Choose this folder in Manage Feed, then refresh.",
                 Some(("Refresh Feeds", Msg::Refresh)),
             ),
+            OwnedScope::Unread | OwnedScope::Library if offline => (
+                "network-offline-symbolic",
+                "Feeds couldn’t refresh",
+                "Check your connection or review Feed health in Preferences. Saved articles still work.",
+                Some(("Try Again", Msg::Refresh)),
+            ),
             OwnedScope::Unread if has_articles => (
                 "object-select-symbolic",
                 "All caught up",
@@ -265,7 +301,7 @@ pub fn empty(scope: &OwnedScope, searching: bool, has_articles: bool) -> Element
         .align_x(Alignment::Center)
         .spacing(10)
         .max_width(285.0)
-        .push(crate::symbols::symbol(icon).icon().size(38))
+        .push(illustration(icon))
         .push(text::title4(title).center())
         .push(text::body(hint).center());
     if let Some((label, action)) = action {
@@ -290,4 +326,43 @@ fn welcome_reserves_room_for_actions_before_illustration() {
             assert_eq!(layout.brief, h < 366.);
         }
     }
+}
+
+// Pair our app mark with a small scene that follows the state of the inbox.
+fn illustration(symbol: &str) -> Element<'static, Msg> {
+    let (scene, badge) = match symbol {
+        "network-offline-symbolic" => (
+            "#9398B3",
+            r##"<path d="M123 50q16-13 32 0m-26 8q10-8 20 0m-11 9h2M121 36l35 36"/>"##,
+        ),
+        "object-select-symbolic" => ("#39B49B", r##"<path d="M125 54l9 9 18-21"/>"##),
+        "later-symbolic" => ("#9B6DE5", r##"<path d="M129 40h20v29l-10-7-10 7Z"/>"##),
+        "system-search-symbolic" | "filters-symbolic" => (
+            "#5899DA",
+            r##"<circle cx="135" cy="49" r="10"/><path d="M143 57l10 10"/>"##,
+        ),
+        "non-starred-symbolic" => (
+            "#CF9631",
+            r##"<path d="M139 39l5 10 11 1-8 8 2 11-10-5-10 5 2-11-8-8 11-1Z"/>"##,
+        ),
+        _ => (
+            "#9062D7",
+            r##"<circle cx="138" cy="54" r="14"/><path d="M138 45v10l6 3"/>"##,
+        ),
+    };
+    let mark = include_str!("../../../../data/io.github.feedlizard.FeedLizard.svg");
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 190 116" width="190" height="116"><ellipse cx="93" cy="99" rx="67" ry="6" fill="#9265EF" opacity=".16"/><circle cx="88" cy="57" r="54" fill="#9469DE" opacity=".11"/><path d="M28 14l3 8 8 3-8 3-3 8-3-8-8-3 8-3zm136 50 2 5 5 2-5 2-2 5-2-5-5-2 5-2z" fill="{scene}"/><g transform="translate(33 12) scale(.71)">{}</g><circle cx="139" cy="54" r="23" fill="{scene}"/><g stroke="white" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="3.6">{badge}</g></svg>"##,
+        mark.split_once('>')
+            .unwrap()
+            .1
+            .trim_end_matches(['\n', '\r'])
+            .trim_end_matches("</svg>")
+    );
+    cosmic::iced::widget::svg(cosmic::iced::widget::svg::Handle::from_memory(
+        svg.into_bytes(),
+    ))
+    .width(174.)
+    .height(106.)
+    .into()
 }

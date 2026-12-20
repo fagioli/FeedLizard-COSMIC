@@ -25,6 +25,7 @@ for id in "$app" "$panel"; do
     cmp "$scripts/../data/io.github.feedlizard.FeedLizard.png" "$icons/512x512/apps/$id.png"
 done
 grep -Fxq "Icon=$app" "/usr/share/applications/$app.desktop"
+grep -Fq "x-scheme-handler/feedlizard;" "/usr/share/applications/$app.desktop"
 grep -Fxq "Icon=$panel" "$entry"
 grep -Fxq "Exec=\"$applet\"" "$entry"
 grep -Fxq 'X-CosmicApplet=true' "$entry"

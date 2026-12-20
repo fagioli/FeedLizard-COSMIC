@@ -31,12 +31,14 @@ pub enum Command {
 
 #[derive(Debug)]
 pub struct RefreshCounts {
+    pub headlines: Vec<(String, String)>,
     pub summary: RefreshSummary,
     pub inserted: HashMap<String, usize>,
 }
 
 #[derive(Debug)]
 pub enum Event {
+    AlreadySubscribed(String),
     FeedAdded {
         feed_id: String,
         articles: usize,
@@ -44,6 +46,7 @@ pub enum Event {
     DiscoveryCandidates(Vec<(String, Option<String>)>),
     DiscoveredFeedsAdded {
         added: usize,
+        existing: usize,
         articles: usize,
         failures: Vec<String>,
     },
@@ -134,6 +137,43 @@ impl NetworkWorker {
     }
 }
 
+// Keep the subscription prompt and the feed health report consistent.
+// Raw transport and parser details can contain private feed addresses.
+pub(crate) fn feed_problem(status: Option<u16>) -> String {
+    match status {
+        Some(401 | 403) => "Access denied. Check the subscription address or permission.".into(),
+        Some(n @ (404 | 410)) => format!("Feed not found (HTTP {n}). Check the address."),
+        Some(429) => "Publisher rate limit. Wait before retrying.".into(),
+        Some(n) if n >= 500 => format!("Publisher server error (HTTP {n})."),
+        Some(200..=299) => "The response could not be read as a feed.".into(),
+        Some(n) => format!("HTTP {n}. Check the feed address."),
+        None => "Couldn’t load the feed. Check the connection and address.".into(),
+    }
+}
+
+fn subscription_error(error: feedlizard_refresh::RefreshError) -> String {
+    use feedlizard_network::NetworkErrorKind;
+    use feedlizard_refresh::RefreshError;
+    match error {
+        RefreshError::InvalidUrl => "Enter an HTTP or HTTPS feed address.".into(),
+        RefreshError::Parse(_) => {
+            "Couldn’t read this feed. Check the address or try another feed.".into()
+        }
+        RefreshError::Storage(_) => {
+            "Couldn’t save this subscription. Check your library and disk space.".into()
+        }
+        RefreshError::Network(error) => match error.kind {
+            NetworkErrorKind::Timeout => {
+                "The site took too long to respond. Try again later.".into()
+            }
+            NetworkErrorKind::Tls => "Couldn’t establish a secure connection to this site.".into(),
+            NetworkErrorKind::OversizedResponse => "This feed is too large to load.".into(),
+            NetworkErrorKind::Cancelled => "Subscription canceled.".into(),
+            _ => feed_problem(error.status),
+        },
+    }
+}
+
 fn report_unavailable(
     commands: Receiver<Command>,
     events: mailbox::UnboundedSender<Event>,
@@ -216,6 +256,9 @@ fn run(
         let event = match command {
             Command::AddFeed(url) => {
                 match runtime.block_on(coordinator.add_url(library, &url, &token)) {
+                    Ok(AddFeedResult::AlreadySubscribed { feed_id }) => {
+                        Event::AlreadySubscribed(feed_id)
+                    }
                     Ok(AddFeedResult::Added { feed_id, ingest }) => Event::FeedAdded {
                         feed_id,
                         articles: ingest.inserted,
@@ -227,11 +270,12 @@ fn run(
                             .map(|candidate| (candidate.url, candidate.title_hint))
                             .collect(),
                     ),
-                    Err(error) => Event::Error(error.to_string()),
+                    Err(error) => Event::Error(subscription_error(error)),
                 }
             }
             Command::AddDiscoveredFeeds(entries) => {
                 let mut added = 0;
+                let mut existing = 0;
                 let mut articles = 0;
                 let mut failures = Vec::new();
                 for (name, url) in entries {
@@ -240,12 +284,14 @@ fn run(
                             added += 1;
                             articles += ingest.inserted;
                         }
+                        Ok(AddFeedResult::AlreadySubscribed { .. }) => existing += 1,
                         Ok(AddFeedResult::Candidates(_)) => failures.push(name),
                         Err(_) => failures.push(name),
                     }
                 }
                 Event::DiscoveredFeedsAdded {
                     added,
+                    existing,
                     articles,
                     failures,
                 }
@@ -259,20 +305,24 @@ fn run(
                     Err(error) => Event::Error(error.to_string()),
                 }
             }
-            Command::RefreshAll => Event::RefreshComplete(
-                runtime
-                    .block_on(coordinator.refresh_all(library, &token))
-                    .map(|result| RefreshCounts {
-                        summary: result.summary,
-                        inserted: result
-                            .feeds
-                            .into_iter()
-                            .filter(|feed| feed.inserted > 0)
-                            .map(|feed| (feed.feed_id, feed.inserted))
-                            .collect(),
-                    })
-                    .map_err(|error| error.to_string()),
-            ),
+            Command::RefreshAll => {
+                let before = library.last_row();
+                Event::RefreshComplete(
+                    runtime
+                        .block_on(coordinator.refresh_all(library, &token))
+                        .map(|result| RefreshCounts {
+                            headlines: library.new_headlines(before),
+                            summary: result.summary,
+                            inserted: result
+                                .feeds
+                                .into_iter()
+                                .filter(|feed| feed.inserted > 0)
+                                .map(|feed| (feed.feed_id, feed.inserted))
+                                .collect(),
+                        })
+                        .map_err(|error| error.to_string()),
+                )
+            }
             Command::DiscoverArticleImages(candidates) => {
                 let images =
                     runtime.block_on(coordinator.discover_article_images(candidates, &token));
@@ -355,6 +405,20 @@ fn extract(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subscription_errors_keep_status_and_omit_private_details() {
+        use feedlizard_network::{NetworkError, NetworkErrorKind};
+        use feedlizard_refresh::RefreshError;
+        let private = "https://example.org/feed?token=private";
+        let mut missing = NetworkError::new_for_refresh(NetworkErrorKind::NotFound, private);
+        missing.status = Some(404);
+        let message = subscription_error(missing.into());
+        assert!(message.contains("404") && message.contains("address"));
+        assert!(!message.contains("private"));
+        assert!(!subscription_error(RefreshError::Parse(private.into())).contains("private"));
+        assert!(feed_problem(Some(429)).contains("Wait"));
+    }
 
     #[test]
     fn unavailable_worker_completes_every_request() {

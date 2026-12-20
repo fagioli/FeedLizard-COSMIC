@@ -26,6 +26,7 @@ pub enum Command {
     StoreGenerated(String),
     UseExisting(String),
     BackUpNow,
+    SyncReading,
     FindRestore,
     PreviewRestore(String),
     ConfirmRestore,
@@ -40,6 +41,12 @@ pub enum Event {
         identity: KeyIdentity,
     },
     Configured(KeyIdentity),
+    Synced {
+        applied: usize,
+        sent: usize,
+        confirmed: usize,
+        partial: bool,
+    },
     BackupComplete {
         successful: usize,
         failed: usize,
@@ -161,6 +168,39 @@ async fn handle(
                 .await
                 .map(Event::Configured)
                 .map_err(|error| error.to_string())
+        }
+        Command::SyncReading => {
+            let store = SecureKeyStore::open().await.map_err(|e| e.to_string())?;
+            let nsec = store.load().await.map_err(|e| e.to_string())?;
+            let client = RelayClient::new(default_relays()).map_err(|e| e.to_string())?;
+            let (incoming, partial) = client
+                .fetch_reading(&nsec, unix_now())
+                .await
+                .map_err(|e| e.to_string())?;
+            let (applied, outgoing) = {
+                let mut db = Library::open(database_path).map_err(|e| e.to_string())?;
+                let changed = db
+                    .apply_changes(&incoming, unix_now())
+                    .map_err(|e| e.to_string())?;
+                (changed, db.recent_changes().map_err(|e| e.to_string())?)
+            };
+            let confirmed = if outgoing.is_empty() {
+                0
+            } else {
+                let event =
+                    feedlizard_nostr_backup::create_reading_event(&nsec, &outgoing, unix_now())
+                        .map_err(|e| e.to_string())?;
+                client
+                    .publish(&event)
+                    .await
+                    .map_or(0, |res| res.successful_relays)
+            };
+            Ok(Event::Synced {
+                applied,
+                sent: outgoing.len(),
+                confirmed,
+                partial,
+            })
         }
         Command::BackUpNow => {
             let store = SecureKeyStore::open()

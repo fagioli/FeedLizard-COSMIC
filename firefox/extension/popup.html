@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FeedLizard</title>
+  <link rel="stylesheet" href="popup.css">
+  <script defer src="feeds.js"></script>
+  <script defer src="popup.js"></script>
+</head>
+<body>
+  <header>
+    <img width="40" height="40" src="lizard.svg" alt="">
+    <div><h1>FeedLizard</h1><p id="source"></p></div>
+    <span id="count" aria-live="polite" hidden></span>
+  </header>
+  <main>
+    <h2 id="summary">Looking for feeds…</h2>
+    <div id="search" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+      <input id="filter" type="search" aria-label="Filter feeds" placeholder="Filter by title, address or format" autocomplete="off" spellcheck="false">
+    </div>
+    <div id="feeds" role="group" aria-label="Feed choices"></div>
+    <div id="empty" hidden>
+      <strong>No matching feeds</strong>
+      <button id="reset" type="button">Clear filter</button>
+    </div>
+    <footer>
+      <p id="status" role="status"></p>
+      <button id="help" type="button" aria-expanded="false" aria-controls="tips" hidden>Help</button>
+    </footer>
+    <p id="tips" hidden>If Firefox can’t open the Linux app, copy the address and paste it into <b>Add a Feed</b>. <span id="keys" hidden>Use ↑ and ↓ to choose a feed. Press Enter to review it.</span></p>
+    <input id="manual" readonly aria-label="Address to copy manually" hidden>
+  </main>
+  <template id="choice">
+    <div class="choice">
+      <button class="feed" type="button">
+        <strong dir="auto"></strong>
+        <span class="info"><span class="format"></span><span class="path" dir="ltr"></span></span>
+      </button>
+      <button class="copy" type="button" title="Copy address">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v10a1 1 0 0 0 1 1h1"/></svg>
+        <svg class="check" aria-hidden="true" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></svg>
+      </button>
+    </div>
+  </template>
+</body>
+</html>

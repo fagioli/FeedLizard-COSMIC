@@ -946,3 +946,35 @@ fn smart_filter_uses_current_dates_and_new_arrivals_without_recreating_it() {
     );
     assert_eq!(library.unread_count(ArticleScope::Library).unwrap(), 4);
 }
+
+#[test]
+fn ranked_search_can_exhaust_many_pages_and_history_tracks_only_opened_stories() {
+    let mut db = Library::open(":memory:").unwrap();
+    ingest_synthetic(&mut db, 315, 0);
+    let mut ids = Vec::new();
+    let mut after = None;
+    loop {
+        let page = db.search_page("Searchable", 100, after.as_ref()).unwrap();
+        ids.extend(page.items.into_iter().map(|i| i.stable_id));
+        after = page.next;
+        if after.is_none() {
+            break;
+        }
+    }
+    assert_eq!(ids.len(), 315);
+    assert_eq!(
+        ids.iter().collect::<std::collections::HashSet<_>>().len(),
+        315
+    );
+    for i in [0, 1, 0] {
+        db.record_visit(&ids[i], "place").unwrap();
+    }
+    let visits = db.article_page(ArticleScope::History, 5, None).unwrap();
+    assert_eq!(visits.items.len(), 2);
+    assert_eq!(visits.items[0].stable_id, ids[0]);
+    assert_eq!(db.unread_count(ArticleScope::History).unwrap(), 2);
+    db.clear_history().unwrap();
+    assert!(db.setting("session").unwrap().is_none());
+    assert_eq!(db.unread_count(ArticleScope::History).unwrap(), 0);
+    assert_eq!(db.stats().unwrap().articles, 315);
+}

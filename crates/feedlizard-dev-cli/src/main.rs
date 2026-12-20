@@ -140,6 +140,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     "feed_id={feed_id} inserted={} updated={}",
                     ingest.inserted, ingest.updated
                 ),
+                AddFeedResult::AlreadySubscribed { feed_id } => {
+                    println!("feed_id={feed_id} already_subscribed=true")
+                }
                 AddFeedResult::Candidates(result) => {
                     for candidate in result.candidates {
                         println!(

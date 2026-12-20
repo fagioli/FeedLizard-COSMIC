@@ -14,13 +14,14 @@ const INTERFACE: &str = "io.github.feedlizard.FeedLizard.Launcher1";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Launch {
-    Activate,
+    Activate(Option<String>),
     Unread,
     Starred,
     AddFeed,
     Quit,
     File(PathBuf),
     Subscribe(String),
+    ReviewFeed(String),
 }
 
 impl Launch {
@@ -33,6 +34,9 @@ impl Launch {
             _ => {
                 let url = Url::parse(value).map_err(|_| "Could not open the feed address.")?;
                 match url.scheme() {
+                    "feedlizard" => browser_feed(value)
+                        .map(Self::ReviewFeed)
+                        .ok_or_else(|| "Invalid FeedLizard subscription link.".into()),
                     "file" => url
                         .to_file_path()
                         .map(Self::File)
@@ -45,6 +49,41 @@ impl Launch {
             }
         }
     }
+}
+
+// An arbitrary web page can invoke this handler. Never forward a nested
+// command, file path or a URL to the automatic CLI subscription path.
+fn browser_feed(input: &str) -> Option<String> {
+    if input.len() > 32768 || input.chars().any(char::is_control) {
+        return None;
+    }
+    let query = input.strip_prefix("feedlizard://subscribe?")?;
+    if query.contains(['#', '&'])
+        || !query.starts_with("url=")
+        || query.as_bytes().iter().enumerate().any(|(i, b)| {
+            *b == b'%'
+                && !query
+                    .as_bytes()
+                    .get(i + 1..i + 3)
+                    .is_some_and(|pair| pair.iter().all(u8::is_ascii_hexdigit))
+        })
+    {
+        return None;
+    }
+    let (_, raw) = url::form_urlencoded::parse(query.as_bytes()).next()?;
+    if raw.len() > 8192
+        || raw.contains(['\\', '\u{fffd}'])
+        || raw.chars().any(|c| c.is_control() || c.is_whitespace())
+        || !raw.starts_with("https://") && !raw.starts_with("http://")
+    {
+        return None;
+    }
+    let mut url = Url::parse(&raw).ok()?;
+    if !url.has_host() || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    url.set_fragment(None);
+    Some(url.into())
 }
 
 fn arguments(
@@ -87,6 +126,15 @@ struct Launcher(UnboundedSender<Launch>);
 
 #[zbus::interface(name = "io.github.feedlizard.FeedLizard.Launcher1")]
 impl Launcher {
+    fn activate_window(&self, token: String) -> fdo::Result<()> {
+        if token.is_empty() || token.len() > 4096 {
+            return Err(fdo::Error::InvalidArgs("Invalid activation token".into()));
+        }
+        self.0
+            .send(Launch::Activate(Some(token)))
+            .map_err(|_| fdo::Error::Failed("Reader closed".into()))
+    }
+
     fn activate(&self, args: Vec<String>) -> fdo::Result<()> {
         validate_batch(&args).map_err(fdo::Error::InvalidArgs)?;
         let actions = args
@@ -100,7 +148,7 @@ impl Launcher {
                 .map_err(|_| fdo::Error::Failed("Reader closed".into()))
         };
         if actions.is_empty() {
-            return send(Launch::Activate);
+            return send(Launch::Activate(None));
         }
         for action in actions {
             send(action)?
@@ -132,6 +180,16 @@ pub async fn start(
                 Err(zbus::Error::NameTaken) => {
                     let proxy = zbus::Proxy::new(&connection, ID, PATH, INTERFACE).await?;
                     proxy.call::<_, _, ()>("Activate", &(args,)).await?;
+                    // The compositor grants focus to the process started by Firefox.
+                    // Pass that grant once to the window owner, separately from the
+                    // arguments so an older reader can still handle the request.
+                    if !quitting
+                        && let Ok(token) = env::var("XDG_ACTIVATION_TOKEN")
+                        && !token.is_empty()
+                        && token.len() <= 4096
+                    {
+                        let _ = proxy.call_noreply("ActivateWindow", &(token,)).await;
+                    }
                     return Ok(Instance::Forwarded);
                 }
                 Err(error) => return Err(error.into()),
@@ -199,6 +257,11 @@ pub fn image_cache() -> PathBuf {
 #[derive(Debug)]
 pub struct Preferences {
     dir: PathBuf,
+    pub cache_images: bool,
+    pub retry_offline: bool,
+    pub favorite_alerts: bool,
+    pub keywords: String,
+    pub preview: bool,
     pub zoom: u16,
     pub style: crate::reading::ReaderStyle,
     pub appearance: u8,
@@ -206,6 +269,88 @@ pub struct Preferences {
     pub refresh_minutes: u32,
 }
 
+pub fn portable_backup(
+    restore: bool,
+    path: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use feedlizard_storage::{Library, SCHEMA_VERSION};
+    use std::{fs, io::Write};
+    let dest = database();
+    let prefs = Preferences::load();
+    if !restore {
+        Library::open_read_only(dest)?.snapshot(path, &prefs.snapshot())?;
+        return Ok(());
+    }
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let mut file = dest.as_os_str().to_owned();
+        file.push(suffix);
+        if std::path::Path::new(&file).try_exists()? {
+            return Err(
+                "Restore requires a fresh library. Your existing library was left intact.".into(),
+            );
+        }
+    }
+    fs::create_dir_all(parent)?;
+    let mut stage = tempfile::NamedTempFile::new_in(parent)?;
+    std::io::copy(&mut fs::File::open(path)?, stage.as_file_mut())?;
+    stage.as_file().sync_all()?;
+    let values = {
+        let db = Library::open_read_only(stage.path())?;
+        // Schema 9 introduced portable backups. The first normal library
+        // open migrates the restored copy and leaves the source untouched.
+        if !(9..=SCHEMA_VERSION).contains(&db.schema_version()?) {
+            return Err("Incompatible backup version".into());
+        }
+        db.integrity_check()?;
+        let raw = db
+            .setting("preferences")?
+            .ok_or("Missing FeedLizard backup preferences")?;
+        let values: std::collections::BTreeMap<String, String> = serde_json::from_str(&raw)?;
+        if values
+            .iter()
+            .any(|(k, v)| !PREF_FILES.contains(&k.as_str()) || v.len() > 4096)
+        {
+            return Err("Invalid backup preferences".into());
+        }
+        values
+    };
+    fs::create_dir_all(&prefs.dir)?;
+    let mut settings = Vec::new();
+    for (name, value) in values {
+        let target = prefs.dir.join(name);
+        if target.try_exists()? {
+            continue;
+        }
+        let mut staged = tempfile::NamedTempFile::new_in(&prefs.dir)?;
+        staged.write_all(value.as_bytes())?;
+        staged.as_file().sync_all()?;
+        settings.push((staged, target));
+    }
+    stage.persist_noclobber(dest)?;
+    for (file, path) in settings {
+        if file.persist_noclobber(path).is_err() {
+            eprintln!("Library restored. An existing or unavailable preference was skipped.");
+        }
+    }
+    Ok(())
+}
+
+const PREF_FILES: [&str; 10] = [
+    "appearance",
+    "article-layout",
+    "reader-text-size",
+    "reader-style",
+    "refresh-minutes",
+    "offline-images",
+    "offline-retry",
+    "favorite-alerts",
+    "alert-terms",
+    "panel-previews",
+];
 impl Preferences {
     pub fn load() -> Self {
         Self::at(dirs::config_dir().unwrap_or_default().join("feedlizard"))
@@ -229,10 +374,17 @@ impl Preferences {
         let appearance = match read("appearance").as_str() {
             "light" => 1,
             "dark" => 2,
+            "light-hc" => 3,
+            "dark-hc" => 4,
             _ => 0,
         };
         Self {
             style: crate::reading::ReaderStyle::parse(&read("reader-style")),
+            cache_images: read("offline-images") == "true",
+            retry_offline: read("offline-retry") != "false",
+            favorite_alerts: read("favorite-alerts") == "true",
+            keywords: read("alert-terms"),
+            preview: read("panel-previews") == "true",
             magazine: read("article-layout") == "magazine",
             dir,
             zoom,
@@ -240,10 +392,21 @@ impl Preferences {
             refresh_minutes,
         }
     }
+    pub fn snapshot(&self) -> String {
+        let mut values = std::collections::BTreeMap::new();
+        for name in PREF_FILES {
+            if let Ok(s) = std::fs::read_to_string(self.dir.join(name)) {
+                values.insert(name, s);
+            }
+        }
+        serde_json::to_string(&values).unwrap_or_default()
+    }
     pub fn theme(&self) -> cosmic::Theme {
         match self.appearance {
             1 => cosmic::Theme::light(),
             2 => cosmic::Theme::dark(),
+            3 => cosmic::Theme::light_hc(),
+            4 => cosmic::Theme::dark_hc(),
             _ => cosmic::theme::system_preference(),
         }
     }
@@ -252,9 +415,16 @@ impl Preferences {
         let appearance = match self.appearance {
             1 => "light",
             2 => "dark",
+            3 => "light-hc",
+            4 => "dark-hc",
             _ => "system",
         };
         for (file, value) in [
+            ("offline-images", self.cache_images.to_string()),
+            ("offline-retry", self.retry_offline.to_string()),
+            ("favorite-alerts", self.favorite_alerts.to_string()),
+            ("alert-terms", self.keywords.clone()),
+            ("panel-previews", self.preview.to_string()),
             ("appearance", appearance.to_owned()),
             (
                 "article-layout",
@@ -264,9 +434,10 @@ impl Preferences {
             ("reader-style", self.style.encode()),
             ("refresh-minutes", self.refresh_minutes.to_string()),
         ] {
-            let tmp = self.dir.join(format!(".{file}.{}", std::process::id()));
-            std::fs::write(&tmp, format!("{value}\n"))?;
-            std::fs::rename(&tmp, self.dir.join(file))?;
+            use std::io::Write;
+            let mut temp = tempfile::NamedTempFile::new_in(&self.dir)?;
+            writeln!(temp, "{value}")?;
+            temp.persist(self.dir.join(file)).map_err(|err| err.error)?;
         }
         Ok(())
     }
@@ -275,6 +446,36 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn browser_links_require_review_and_preserve_nested_queries() {
+        let url = "https://example.org/news%20feed?one=a+b&token=%2Fone%3D";
+        let link = format!(
+            "feedlizard://subscribe?{}",
+            url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("url", url)
+                .finish()
+        );
+        assert_eq!(
+            Launch::parse(&link).unwrap(),
+            Launch::ReviewFeed(url.into())
+        );
+        assert_eq!(Launch::parse(url).unwrap(), Launch::Subscribe(url.into()));
+        for bad in [
+            "feedlizard://quit?url=https://example.org",
+            "feedlizard://subscribe?url=--quit",
+            "feedlizard://subscribe?url=file:///etc/passwd",
+            "feedlizard://subscribe?url=javascript:alert(1)",
+            "feedlizard://subscribe?url=https://a:b@host/test",
+            "feedlizard://subscribe?url=https://host&url=http://other",
+            "feedlizard://subscribe?url=https://host%0A",
+            "feedlizard://subscribe?url=https://host#x",
+            "feedlizard://subscribe?url=https://host/%zz",
+            "feedlizard://subscribe?url=feedlizard://subscribe",
+        ] {
+            assert!(Launch::parse(bad).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn secondary_launch_resolves_space_and_percent_before_forwarding() {
         let args = arguments(
@@ -290,6 +491,27 @@ mod tests {
         assert!(Launch::parse("javascript:alert(1)").is_err());
         assert!(Launch::parse("file://example.org/x").is_err());
         assert!(arguments(["--quit".into(), "--unread".into()], Path::new("/tmp")).is_err());
+    }
+
+    #[test]
+    fn forwarded_focus_keeps_the_subscription_review_separate() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let launcher = Launcher(tx);
+        for bad in [String::new(), "x".repeat(4097)] {
+            assert!(launcher.activate_window(bad).is_err());
+        }
+        launcher
+            .activate(vec![
+                "feedlizard://subscribe?url=https%3A%2F%2Fexample.org%2Frss".into(),
+            ])
+            .unwrap();
+        launcher.activate_window("test".into()).unwrap();
+        assert_eq!(
+            rx.try_recv(),
+            Ok(Launch::ReviewFeed("https://example.org/rss".into()))
+        );
+        assert_eq!(rx.try_recv(), Ok(Launch::Activate(Some("test".into()))));
+        assert!(rx.is_empty());
     }
 
     #[test]
@@ -310,6 +532,20 @@ mod tests {
     }
 
     #[test]
+    fn high_contrast_settings_survive_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        for (setting, dark) in [(3, false), (4, true)] {
+            let mut prefs = Preferences::at(dir.path().to_owned());
+            prefs.appearance = setting;
+            prefs.save().unwrap();
+            let restored = Preferences::at(dir.path().to_owned());
+            assert_eq!(restored.appearance, setting);
+            assert!(restored.theme().theme_type.is_high_contrast());
+            assert_eq!(restored.theme().theme_type.is_dark(), dark);
+        }
+    }
+
+    #[test]
     fn preferences_roundtrip_and_bound_corrupt_values() {
         let path = std::env::temp_dir().join(format!("feedlizard-prefs-{}", std::process::id()));
         let mut p = Preferences::at(path.clone());
@@ -318,11 +554,20 @@ mod tests {
         p.appearance = 1;
         p.zoom = 115;
         p.style = crate::reading::ReaderStyle::parse("serif sepia relaxed compact");
+        assert!(!p.cache_images && !p.preview && !p.favorite_alerts && p.retry_offline);
+        p.cache_images = true;
+        p.preview = true;
+        p.favorite_alerts = true;
+        p.keywords = "Linux, fedora".into();
+        p.retry_offline = false;
         p.refresh_minutes = 30;
         p.save().unwrap();
         let p = Preferences::at(path.clone());
         assert_eq!((p.zoom, p.appearance, p.refresh_minutes), (115, 1, 30));
         assert!(p.magazine);
+        assert!(p.cache_images && p.preview && p.favorite_alerts && !p.retry_offline);
+        assert_eq!(p.keywords, "Linux, fedora");
+        assert!(!p.snapshot().contains("nsec"));
         std::fs::write(path.join("article-layout"), "unknown").unwrap();
         assert_eq!(p.style.encode(), "serif sepia relaxed compact");
         std::fs::write(path.join("reader-text-size"), "900").unwrap();

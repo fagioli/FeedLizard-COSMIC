@@ -19,3 +19,18 @@ The identity table also fixes the requested BleepingComputer feed identity.
 multi-relay duplicate topology, newest-five policy, and equal-timestamp ordering
 rule. Tests create signed encrypted synthetic events from it; it contains no
 real user key or subscription.
+
+`reading-v1.json` holds the synthetic reading state used in the five-relay
+loopback test. To check the same vector against the Apple identity algorithm
+and Swift Codable on macOS, run these commands from the Linux repo root.
+Adjust the Apple checkout path as needed.
+
+```sh
+build=$(mktemp -d)
+swiftc ../FeedLizard/Tidings/Services/StableIdentityCore.swift \
+    scripts/test-reading-compatibility.swift -o "$build/check-reading"
+"$build/check-reading"
+```
+
+The Swift check covers identifiers and the plaintext format. Relay transport
+and the device’s persistence layer require separate integration tests.

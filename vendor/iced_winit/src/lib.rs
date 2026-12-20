@@ -192,7 +192,11 @@ where
         #[cfg(feature = "a11y")]
         adapters: std::collections::HashMap<
             window::Id,
-            (u64, iced_accessibility::accesskit_winit::Adapter),
+            (
+                u64,
+                std::sync::Weak<dyn winit::window::Window>,
+                iced_accessibility::accesskit_winit::Adapter,
+            ),
         >,
 
         #[cfg(target_arch = "wasm32")]
@@ -254,6 +258,15 @@ where
             window_id: winit::window::WindowId,
             event: winit::event::WindowEvent,
         ) {
+            #[cfg(feature = "a11y")]
+            for (_, weak, adapter) in self.adapters.values_mut() {
+                if let Some(window) = weak.upgrade() {
+                    if window.id() == window_id {
+                        adapter.process_event(window.as_ref(), &event);
+                        break;
+                    }
+                }
+            }
             #[cfg(target_os = "windows")]
             let is_move_or_resize = matches!(
                 event,
@@ -625,6 +638,24 @@ where
                                 );
                             }
                             #[cfg(feature = "a11y")]
+                            Control::WidgetTree(
+                                id,
+                                title,
+                                scale,
+                                widgets,
+                                focus,
+                            ) => {
+                                if let Some((root, _, adapter)) =
+                                    self.adapters.get_mut(&id)
+                                {
+                                    adapter.update_if_active(|| {
+                                        crate::a11y::update(
+                                            *root, title, scale, widgets, focus,
+                                        )
+                                    });
+                                }
+                            }
+                            #[cfg(feature = "a11y")]
                             Control::Cleanup(id) => {
                                 _ = self.adapters.remove(&id);
                             }
@@ -659,6 +690,7 @@ where
             let activation_handler = WinitActivationHandler {
                 proxy: self.control_sender.clone(),
                 title: String::new(),
+                node_id,
             };
 
             let action_handler = WinitActionHandler {
@@ -674,6 +706,7 @@ where
                 id,
                 (
                     node_id,
+                    Arc::downgrade(&window),
                     Adapter::with_direct_handlers(
                         event_loop,
                         window.as_ref(),
@@ -746,6 +779,14 @@ enum Control {
     Accessibility(window::Id, iced_accessibility::accesskit::ActionRequest),
     #[cfg(feature = "a11y")]
     AccessibilityEnabled(bool),
+    #[cfg(feature = "a11y")]
+    WidgetTree(
+        window::Id,
+        String,
+        f64,
+        iced_accessibility::A11yTree,
+        Option<iced_accessibility::accesskit::NodeId>,
+    ),
     #[cfg(feature = "a11y")]
     InitAdapter(window::Id, Arc<dyn winit::window::Window>),
     PlatformSpecific(crate::platform_specific::Event),
@@ -1228,6 +1269,20 @@ async fn run_instance<P>(
                     },
                     cursor,
                 );
+                #[cfg(feature = "a11y")]
+                if a11y_enabled {
+                    let mut nodes = interface.a11y_nodes(cursor);
+                    let mut document = crate::a11y::Document::default();
+                    interface.operate(&mut window.renderer, &mut document);
+                    nodes.root_mut().extend(document.nodes);
+                    let _ = control_sender.start_send(Control::WidgetTree(
+                        id,
+                        window.state.title.clone(),
+                        window.state.scale_factor(),
+                        nodes,
+                        document.focus,
+                    ));
+                }
                 platform_specific_handler
                     .update_subsurfaces(id, window.raw.rwh_06_window_handle());
                 draw_span.finish();
@@ -1658,17 +1713,38 @@ async fn run_instance<P>(
             }
             #[cfg(feature = "a11y")]
             Event::Accessibility(id, action_request) => {
-                match action_request.action {
-                    iced_accessibility::accesskit::Action::Focus => {
-                        // TODO send a command for this
+                if action_request.action
+                    == iced_accessibility::accesskit::Action::Focus
+                {
+                    if let (Some(window), Some(interface)) = (
+                        window_manager.get_mut(id),
+                        user_interfaces.get_mut(&id),
+                    ) {
+                        let target = core::widget::Id::from(
+                            action_request.target_node.0,
+                        );
+                        interface.operate(
+                            &mut window.renderer,
+                            &mut core::widget::operation::focusable::focus(
+                                target,
+                            ),
+                        );
+                        window.raw.request_redraw();
                     }
-                    _ => {}
+                } else if action_request.action
+                    != iced_accessibility::accesskit::Action::Click
+                {
+                    events.push((Some(id), conversion::a11y(action_request)));
                 }
-                events.push((Some(id), conversion::a11y(action_request)));
             }
             #[cfg(feature = "a11y")]
             Event::AccessibilityEnabled(enabled) => {
                 a11y_enabled = enabled;
+                if enabled {
+                    for (_, window) in window_manager.iter_mut() {
+                        window.raw.request_redraw();
+                    }
+                }
             }
             Event::PlatformSpecific(e) => {
                 crate::platform_specific::handle_event(

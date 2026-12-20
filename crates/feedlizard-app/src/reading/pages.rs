@@ -9,7 +9,7 @@ use cosmic::iced::{
     mouse::{self, ScrollDelta},
     widget::{Stack, canvas},
 };
-use feedlizard_reader::{Page, PageChunk, paginate};
+use feedlizard_reader::{Page, PageChunk, paginate_with_images};
 use std::time::{Duration, Instant};
 
 const GAP: u16 = 15;
@@ -27,38 +27,66 @@ struct Sheet {
 }
 
 impl Sheet {
-    fn image_height(self) -> u32 {
-        (self.height / 2).min(self.width * 5 / 8)
+    fn image_height(self, images: &Images, url: &str, alt: &str) -> u32 {
+        if images.contains_key(url) {
+            (self.height / 2).min(self.width * 5 / 8)
+        } else if alt.trim().is_empty() {
+            0
+        } else {
+            // Alt text is useful even without a connection.
+            self.measure(
+                alt.chars().take(160).collect::<String>().as_str(),
+                PageStyle::Body,
+            )
+            .min(self.height)
+        }
     }
 
     fn measure(self, value: &str, style: PageStyle) -> u32 {
         type Paragraph = <cosmic::Renderer as shaping::Renderer>::Paragraph;
         let (font, size, leading) = self.typeface.metrics(style);
-        Paragraph::with_text(shaping::Text {
-            content: value,
-            bounds: Size::new(self.width as f32, f32::INFINITY),
-            size: size.into(),
-            font,
-            line_height: leading.into(),
-            align_x: Default::default(),
-            align_y: alignment::Vertical::Top,
-            shaping: Shaping::Advanced,
-            wrapping: Wrapping::WordOrGlyph,
-            ellipsize: Ellipsize::None,
-        })
-        .min_height()
-        .ceil() as u32
+        let (x, y) = Typeface::insets(style);
+        let measure = |value, width: f32| {
+            Paragraph::with_text(shaping::Text {
+                content: value,
+                bounds: Size::new((width - 2. * x as f32).max(1.), f32::INFINITY),
+                size: size.into(),
+                font,
+                line_height: leading.into(),
+                align_x: Default::default(),
+                align_y: alignment::Vertical::Top,
+                shaping: Shaping::Advanced,
+                wrapping: Wrapping::WordOrGlyph,
+                ellipsize: Ellipsize::None,
+            })
+            .min_height()
+            .ceil() as u32
+                + 2 * u32::from(y)
+        };
+        if matches!(style, PageStyle::TableRow { .. }) {
+            let width = (self.width as f32 / value.split('\t').count() as f32).floor();
+            value
+                .split('\t')
+                .map(|cell| measure(cell, width))
+                .max()
+                .unwrap_or(0)
+        } else {
+            measure(value, self.width as f32)
+        }
     }
 }
 
 #[derive(Default)]
 pub(super) struct Layout {
     sheet: Option<Sheet>,
+    loaded_images: usize,
     pages: Vec<Page>,
     starts: Vec<usize>,
     index: usize,
     anchor: usize,
-    target: Option<f32>,
+    // Keep the exact scroll progress for a round trip, and the matching
+    // text offset when the scroll layout has been measured.
+    target: Option<(f32, Option<usize>)>,
     prior_progress: f32,
     wheel: Wheel,
 }
@@ -106,7 +134,7 @@ impl canvas::Program<Msg, cosmic::Theme, cosmic::Renderer> for PageWheel {
 }
 
 // Ignore whitespace removed by the page splitter at line boundaries.
-fn text_length(text: &str) -> usize {
+pub(super) fn text_length(text: &str) -> usize {
     text.split_whitespace().map(str::len).sum()
 }
 
@@ -134,13 +162,20 @@ fn page_starts(pages: &[Page]) -> Vec<usize> {
 
 // Use exactly the same non-whitespace byte offsets as the page splitter.
 // A section can land on a different page after resizing or changing fonts.
-pub(super) fn sections(doc: &Document) -> Vec<(usize, String)> {
+pub(super) fn sections(doc: &Document) -> Vec<contents::Section> {
     let mut offset = 0;
     let mut entries = Vec::new();
-    for block in &doc.blocks {
+    for (index, block) in doc.blocks.iter().enumerate() {
         if let Some((style, value, _)) = block.as_text() {
-            if matches!(style, PageStyle::Heading(_)) && !value.trim().is_empty() {
-                entries.push((offset, value.to_owned()));
+            if let PageStyle::Heading(level) = style
+                && !value.trim().is_empty()
+            {
+                entries.push(contents::Section {
+                    block: index,
+                    offset,
+                    level,
+                    title: value.to_owned(),
+                });
             }
             offset += text_length(value);
         } else {
@@ -197,7 +232,18 @@ fn balance_last_spread(
     }
     let [.., left, right] = pages else { return };
     let gap = u32::from(GAP);
-    if left.chunks.len() < 2 || right.chunks.is_empty() {
+    if left.chunks.len() < 2
+        || right.chunks.is_empty()
+        || left.chunks.iter().chain(&right.chunks).any(|chunk| {
+            matches!(
+                chunk,
+                PageChunk::Text {
+                    style: PageStyle::TableRow { .. },
+                    ..
+                }
+            )
+        })
+    {
         return;
     }
     let right_height = right.chunks.iter().map(|c| measure(c) + gap).sum::<u32>() - gap;
@@ -272,6 +318,14 @@ fn balance_last_spread(
 }
 
 impl Layout {
+    pub(super) fn section_page(&self, anchor: usize) -> usize {
+        page_at(&self.starts, anchor) + 1
+    }
+
+    pub(super) fn current_anchor(&self) -> usize {
+        self.anchor
+    }
+
     fn step(&self) -> usize {
         if self.sheet.is_some_and(|s| s.spread) {
             2
@@ -280,15 +334,18 @@ impl Layout {
         }
     }
 
-    fn reflow(&mut self, sheet: Sheet, story: &Story) {
-        if self.sheet != Some(sheet) {
+    fn reflow(&mut self, sheet: Sheet, story: &Story, images: &Images) {
+        // The reader cache grows only during this story. Document changes
+        // replace the entire layout. Repaginate around the same text anchor.
+        if self.sheet != Some(sheet) || self.loaded_images != images.len() {
+            self.loaded_images = images.len();
             self.prior_progress = self.position();
             self.wheel = Wheel::default();
-            self.pages = paginate(
+            self.pages = paginate_with_images(
                 &story.doc,
                 sheet.height,
                 GAP.into(),
-                sheet.image_height(),
+                |url, alt| sheet.image_height(images, url, alt),
                 |value, style| sheet.measure(value, style),
             );
             if sheet.spread {
@@ -298,7 +355,7 @@ impl Layout {
                     sheet.height,
                     |chunk| match chunk {
                         PageChunk::Text { text, style, .. } => sheet.measure(text, *style),
-                        PageChunk::Image { .. } => sheet.image_height(),
+                        PageChunk::Image { url, alt } => sheet.image_height(images, url, alt),
                     },
                 );
             }
@@ -307,21 +364,23 @@ impl Layout {
         }
         // Until the reader actually turns a page, retain the exact scroll
         // position. A wider, single-page spread would otherwise erase it.
-        if let Some(target) = self.target {
-            self.anchor =
-                (target * self.starts.last().copied().unwrap_or_default() as f32).round() as usize;
+        if let Some((target, offset)) = self.target {
+            self.anchor = offset.unwrap_or_else(|| {
+                (target * self.starts.last().copied().unwrap_or_default() as f32).round() as usize
+            });
         }
         self.index = page_at(&self.starts, self.anchor) / self.step() * self.step();
     }
 
     pub(super) fn saved_anchor(&self) -> Option<u32> {
-        // A scroll-to-page switch hasn't established a text offset until
-        // the first turn. Preserve its proportion through future reflows.
-        if self.target.is_none() {
-            self.anchor.try_into().ok()
-        } else {
-            None
+        match self.target {
+            Some((_, offset)) => offset.and_then(|at| at.try_into().ok()),
+            None => self.anchor.try_into().ok(),
         }
+    }
+
+    pub(super) fn turned_anchor(&self) -> Option<usize> {
+        self.target.is_none().then_some(self.anchor)
     }
 
     pub(super) fn restore(&mut self, anchor: Option<u32>, progress: f32) {
@@ -330,17 +389,20 @@ impl Layout {
             self.target = None;
             self.anchor = anchor as usize;
         } else {
-            self.seek(progress);
+            self.seek(progress, None);
         }
     }
 
-    pub(super) fn seek(&mut self, progress: f32) {
+    pub(super) fn seek(&mut self, progress: f32, offset: Option<usize>) {
         self.wheel = Wheel::default();
-        self.target = Some(progress);
+        self.target = Some((progress, offset));
+        if let Some(at) = offset {
+            self.anchor = at;
+        }
     }
 
     pub(super) fn position(&self) -> f32 {
-        if let Some(target) = self.target {
+        if let Some((target, _)) = self.target {
             return target;
         }
         // A byte anchor has no proportional meaning before the first layout
@@ -428,6 +490,7 @@ impl Reading {
         story: &'a Story,
         size: Size,
         images: &Images,
+        next: Option<UpNext<'a>>,
     ) -> Element<'a, Msg> {
         let spread = self.book && size.width >= 1000.;
         let outer = if self.book { 16 } else { 0 };
@@ -449,65 +512,60 @@ impl Reading {
             spread,
         };
         let mut layout = self.pages.borrow_mut();
-        layout.reflow(sheet, story);
+        layout.reflow(sheet, story, images);
         let count = layout.pages.len();
         let start = layout.index;
         let end = (start + layout.step()).min(count);
-        if self.contents {
-            let mut list = widget::Column::new()
-                .spacing(6)
-                .push(text::title2("Contents"))
-                .push(text::caption(format!("{} pages", count)))
-                .push(widget::space().height(10));
-            let current = story
-                .sections
-                .partition_point(|(anchor, _)| *anchor <= layout.anchor)
-                .saturating_sub(1);
-            for (i, (anchor, title)) in story.sections.iter().enumerate() {
-                let number = page_at(&layout.starts, *anchor) + 1;
-                let entry = widget::Row::new()
-                    .spacing(14)
-                    .align_y(Alignment::Center)
-                    .push(
-                        text::body(title.clone())
-                            .width(Length::Fill)
-                            .wrapping(Wrapping::WordOrGlyph),
-                    )
-                    .push(text::caption_heading(number.to_string()));
-                list = list.push(
-                    button::custom(entry)
-                        .name(title.clone())
-                        .width(Length::Fill)
-                        .padding([12, 14])
-                        .class(theme::Button::ListItem([10.; 4]))
-                        .selected(i == current)
-                        .on_press(Msg::Jump(*anchor)),
-                );
-            }
-            return widget::scrollable(
-                widget::container(list.max_width(600))
-                    .padding(24)
-                    .center_x(Length::Fill),
-            )
-            .height(Length::Fill)
-            .into();
+        if let Some(index) = self.contents {
+            return self.contents_view(story, index, Some(&layout));
         }
         let mut row = widget::Row::new().spacing(GUTTER).height(Length::Fill);
         for (offset, page) in layout.pages[start..end].iter().enumerate() {
+            let mut marks = self.marks(layout.starts[start + offset]);
             let mut body = widget::Column::new().width(Length::Fill).spacing(GAP);
+            let mut table = None;
             for chunk in &page.chunks {
+                if let PageChunk::Text {
+                    style: style @ PageStyle::TableRow { .. },
+                    text,
+                    links,
+                } = chunk
+                {
+                    let rows = table.take().unwrap_or_else(widget::Column::new);
+                    table = Some(rows.push(sheet.typeface.paragraph(
+                        *style,
+                        text.clone(),
+                        links,
+                        &mut marks,
+                    )));
+                    continue;
+                }
+                if let Some(rows) = table.take() {
+                    body = body.push(rows);
+                }
                 match chunk {
                     PageChunk::Text { style, text, links } => {
-                        body = body.push(sheet.typeface.paragraph(*style, text.clone(), links));
+                        body = body.push(sheet.typeface.paragraph(
+                            *style,
+                            text.clone(),
+                            links,
+                            &mut marks,
+                        ));
                     }
                     PageChunk::Image { url, alt } => {
-                        if let Some(image) =
-                            picture(images, url, alt, Length::Fixed(sheet.image_height() as f32))
+                        marks.image();
+                        let height = sheet.image_height(images, url, alt);
+                        if height > 0
+                            && let Some(image) =
+                                picture(images, url, alt, Length::Fixed(height as f32))
                         {
                             body = body.push(image);
                         }
                     }
                 }
+            }
+            if let Some(rows) = table {
+                body = body.push(rows);
             }
             // Also allow a scroll fallback for exceptionally short tiled
             // windows and fonts whose fallback glyphs exceed a line box.
@@ -529,14 +587,17 @@ impl Reading {
         let content = Stack::new()
             .push(sheets)
             .push_under(canvas(PageWheel).width(Length::Fill).height(Length::Fill));
-        let label = if end > start + 1 {
+        let compact = size.width < 500.;
+        let label = if compact {
+            format!("{} / {count}", start + 1)
+        } else if end > start + 1 {
             format!("Pages {}–{} of {count}", start + 1, end)
         } else {
             format!("Page {} of {count}", start + 1)
         };
         let nav = widget::Row::new()
             .align_y(Alignment::Center)
-            .spacing(16)
+            .spacing(if compact { 4 } else { 16 })
             .push(
                 button::icon(icon::from_name("go-previous-symbolic"))
                     .name("Previous page")
@@ -550,24 +611,31 @@ impl Reading {
                     .tooltip("Next page")
                     .on_press_maybe((end < count).then_some(Msg::Next)),
             );
-        let nav = if self.book && size.width >= 660. && story.words >= 220 && count > 1 {
+        // Keep the page arrows in the same place on the last page. Repeated
+        // clicks or wheel events should never open another story.
+        let mut footer = widget::Row::new().align_y(Alignment::Center).spacing(8);
+        if size.width >= 660. {
+            footer = footer.push(widget::space().width(Length::Fill));
+        }
+        footer = footer.push(nav);
+        let nav = if end == count
+            && let Some(next) = next
+        {
+            footer.push(next.footer(article, !compact))
+        } else if self.book && size.width >= 660. && story.words >= 220 && count > 1 {
             let left = (story.words * (count - start)).div_ceil(count * 220);
-            widget::Row::new()
-                .align_y(Alignment::Center)
-                .push(widget::space().width(Length::Fill))
-                .push(nav)
-                .push(
-                    widget::container(text::caption(if end != count {
-                        format!("About {left} min left")
-                    } else if end == start + 1 {
-                        "Last page".to_owned()
-                    } else {
-                        "Last spread".to_owned()
-                    }))
-                    .align_right(Length::Fill),
-                )
+            footer.push(
+                widget::container(text::caption(if end != count {
+                    format!("About {left} min left")
+                } else if end == start + 1 {
+                    "Last page".to_owned()
+                } else {
+                    "Last spread".to_owned()
+                }))
+                .align_right(Length::Fill),
+            )
         } else {
-            nav
+            footer.push(widget::space().width(Length::Fill))
         };
         let heading = if self.book && start > 0 && size.width >= 480. {
             format!("{}   ·   {}", article.feed_name, article.title)
@@ -595,7 +663,7 @@ impl Reading {
             .push(content)
             .push(
                 widget::container(nav)
-                    .padding([0, 20])
+                    .padding([0, if compact { 8 } else { 20 }])
                     .center_x(Length::Fill)
                     .center_y(48),
             )
@@ -606,6 +674,7 @@ impl Reading {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use feedlizard_reader::paginate;
 
     fn page(text: &str) -> Page {
         Page {
@@ -781,12 +850,15 @@ mod tests {
         .unwrap();
         let entries = sections(&doc);
         assert_eq!(
-            entries,
-            vec![(0, "Title".to_owned()), (13, "Étape".to_owned())]
+            entries
+                .iter()
+                .map(|s| (s.block, s.offset, s.title.as_str()))
+                .collect::<Vec<_>>(),
+            [(0, 0, "Title"), (2, 13, "Étape")]
         );
         let mut layout = five_pages(true);
         layout.starts = vec![0, 4, 9, 13, 18];
-        layout.jump(entries[1].0);
+        layout.jump(entries[1].offset);
         assert_eq!(layout.index, 2);
         assert_eq!(layout.saved_anchor(), Some(13));
         assert_eq!(page_at(&[0, 7, 14, 19], layout.anchor), 1);

@@ -44,7 +44,7 @@ pub struct Media {
     images: ImageWorker,
     icons: ImageWorker,
     active: HashSet<String>,
-    shown: HashMap<String, u32>,
+    shown: HashMap<String, (u32, Fit)>,
     requested: HashSet<String>,
     icon_requests: HashSet<String>,
     pub thumbnails: HashMap<String, Handle>,
@@ -98,7 +98,7 @@ impl Media {
 
     // Sensors only request art for cards near the viewport. A bounded working
     // set prevents paginating through a large library from retaining every cover.
-    pub fn cover(&mut self, url: String, width: u32) {
+    pub fn cover(&mut self, url: String, width: u32, lead: bool) {
         if !self.magazine {
             return;
         }
@@ -109,21 +109,26 @@ impl Media {
         }
         // Promote a small card to a lead or a HiDPI cover in place. A URL
         // shared by several articles only needs its largest visible size.
-        if self
-            .shown
-            .get(&url)
-            .is_some_and(|&current| current >= width)
-        {
+        // Crop only the small cards. Preserve the original composition
+        // when a thumbnail is promoted to the lead story.
+        let (current, previous) = self.shown.get(&url).copied().unwrap_or((0, Fit::Cover));
+        let fit = if lead || previous == Fit::Contain {
+            Fit::Contain
+        } else {
+            Fit::Cover
+        };
+        if current >= width && previous == fit {
             return;
         }
-        if self.shown.insert(url.clone(), width).is_some() {
+        let width = width.max(current);
+        if self.shown.insert(url.clone(), (width, fit)).is_some() {
             self.images.cancel_thumbnail(url.clone());
         }
         self.images.load(Request {
             url,
             width,
             height: (width * 335 + 320) / 640,
-            fit: Fit::Cover,
+            fit,
         });
     }
 
@@ -176,7 +181,10 @@ impl Media {
 
     pub fn thumbnail(&mut self, url: &str) {
         if !self.magazine
-            && self.shown.insert(url.to_owned(), LIST_WIDTH).is_none()
+            && self
+                .shown
+                .insert(url.to_owned(), (LIST_WIDTH, Fit::Cover))
+                .is_none()
             && !self.thumbnails.contains_key(url)
         {
             self.images.load(Request {
@@ -188,6 +196,27 @@ impl Media {
         }
     }
 
+    pub fn prefetch(&self, doc: &feedlizard_reader::Document) {
+        for url in doc
+            .blocks
+            .iter()
+            .filter_map(|b| {
+                if let feedlizard_reader::Block::Image { url, .. } = b {
+                    Some(url)
+                } else {
+                    None
+                }
+            })
+            .take(8)
+        {
+            self.images.load(Request {
+                url: url.clone(),
+                width: 1200,
+                height: 1000,
+                fit: Fit::Contain,
+            });
+        }
+    }
     pub fn load_article(&mut self, reading: &Reading) {
         self.images.clear_reader_queue();
         let urls = reading.image_urls();
@@ -209,7 +238,7 @@ impl Media {
         match event {
             Event::Loaded { request, image } => {
                 let map = match request.fit {
-                    Fit::Cover if self.shown.get(&request.url) == Some(&request.width) => {
+                    _ if self.shown.get(&request.url) == Some(&(request.width, request.fit)) => {
                         &mut self.thumbnails
                     }
                     Fit::Contain if self.active.contains(&request.url) => &mut self.article,
@@ -221,8 +250,7 @@ impl Media {
                 );
             }
             Event::Failed { request } => {
-                if request.fit == Fit::Cover && self.shown.get(&request.url) == Some(&request.width)
-                {
+                if self.shown.get(&request.url) == Some(&(request.width, request.fit)) {
                     self.shown.remove(&request.url);
                 }
             }

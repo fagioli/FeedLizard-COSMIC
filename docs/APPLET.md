@@ -16,6 +16,13 @@ the total and up to five folders with the most unread articles. Articles
 outside those folders still count toward the total. Refresh requests go to
 the reader, which handles network access and reports any feed errors.
 
+With the 1.1 Beta 2 reader and applet installed together, **Read Later**
+opens your queue and a spinner shows refresh activity. To include up to
+three unread titles, enable panel previews in the reader’s library preferences.
+Previews are off by default. Any desktop client that can query the integration
+service can see those titles while previews are on. Desktop alerts are
+configured separately and work without the applet.
+
 When the reader is minimized, **Open FeedLizard**, **Unread** and folder
 clicks ask COSMIC to bring it back. **Refresh** leaves it in the background.
 This requires the RC2 reader, applet and applet desktop entry or later. If you

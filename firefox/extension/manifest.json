@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "FeedLizard",
+  "version": "0.1.2",
+  "description": "Find RSS, Atom and JSON feeds on the current page, copy their addresses or review them in FeedLizard for Linux.",
+  "homepage_url": "https://github.com/fagioli/FeedLizard-COSMIC",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "feedlizard@fagioli.github.io",
+      "strict_min_version": "140.0",
+      "update_url": "https://github.com/fagioli/FeedLizard-COSMIC/releases/download/firefox/updates.json",
+      "data_collection_permissions": { "required": ["browsingActivity"] }
+    }
+  },
+  "icons": { "48": "lizard.svg", "96": "lizard.svg" },
+  "permissions": ["activeTab", "scripting", "menus"],
+  "action": {
+    "default_title": "Find feeds with FeedLizard",
+    "default_icon": "lizard.svg",
+    "default_popup": "popup.html"
+  },
+  "commands": {
+    "find-feeds": {
+      "description": "Find feeds on this page",
+      "suggested_key": { "default": "Alt+Shift+L" }
+    }
+  },
+  "background": { "scripts": ["feeds.js", "background.js"] }
+}

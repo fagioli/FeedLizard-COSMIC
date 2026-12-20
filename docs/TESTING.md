@@ -1,12 +1,12 @@
-# A five-minute test for FeedLizard 1.1 Beta 1
+# A five-minute test for FeedLizard 1.1 Beta 2
 
 Can you get from a fresh install to reading a story, close the app and pick
 up where you stopped? A short report helps us see which Linux desktops and
 machines people actually use.
 
-[Back up your library](DISTRIBUTION.md#repository-retention-and-rollback) before testing. The beta Flatpak starts with a separate library. The Debian package upgrades the existing library.
+[Back up your library](DISTRIBUTION.md#repository-retention-and-rollback) before testing. The beta Flatpak shares its library with Beta 1 and keeps it separate from 1.0. The Debian package upgrades the existing library. You need the pre-upgrade backup to return to 1.0 or Beta 1.
 
-1. Download **one** package from [FeedLizard 1.1 Beta 1](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-beta.1).
+1. Download **one** package from [FeedLizard 1.1 Beta 2](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-beta.2).
    Pick the Flatpak for most desktops or the Debian package for Debian 13
    and Ubuntu 26.04. The Debian package includes the COSMIC applet.
 2. Press **Ctrl+D**, open **Linux & Open Source** and choose a public feed.
@@ -20,9 +20,15 @@ machines people actually use.
    reader first. On older virtual machines, [check the compositor version](DISTRIBUTION.md#cosmic-in-a-virtual-machine)
    before minimizing.
 
+## Try a new feature
+
+- In a long article, use **Ctrl+F** to find a phrase. Try **Enter** and **Shift+Enter** to move between matches, then **Esc** to keep reading there.
+- Mark a feed as a favorite in **Manage Feed**. Open **Morning Edition** with **Ctrl+7** and check its stories from today.
+- With the [temporary Firefox extension](../firefox/README.md#temporary-installation), open a feed you already follow. Cancel the review and check that the same article and page are still open.
+
 ## Tell us what happened
 
-[Share a test result on GitHub](https://github.com/fagioli/FeedLizard-COSMIC/issues/new?title=FeedLizard+1.1+Beta+1+on+Linux&body=Distribution+and+version+%E2%80%94+%0ADesktop+and+display+server+%E2%80%94+%0AProcessor+and+package+%E2%80%94+%0AWhat+I+tried+%E2%80%94+%0AWhat+worked+%E2%80%94+%0AWhat+I+would+change+%E2%80%94+%0A%0APlease+omit+private+URLs%2C+screenshots+of+personal+feeds+and+keys.) or
+[Share a test result on GitHub](https://github.com/fagioli/FeedLizard-COSMIC/issues/new?title=FeedLizard+1.1+Beta+2+on+Linux&body=Distribution+and+version+%E2%80%94+%0ADesktop+and+display+server+%E2%80%94+%0AProcessor+and+package+%E2%80%94+%0AWhat+I+tried+%E2%80%94+%0AWhat+worked+%E2%80%94+%0AWhat+I+would+change+%E2%80%94+%0A%0APlease+omit+private+URLs%2C+screenshots+of+personal+feeds+and+keys.) or
 [report a reproducible bug](https://github.com/fagioli/FeedLizard-COSMIC/issues/new?template=bug.yml).
 A successful test is helpful too. Include the distribution, desktop, processor
 and package you tried. If you only had time for one step, tell us which one.

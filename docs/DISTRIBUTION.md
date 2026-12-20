@@ -92,7 +92,7 @@ Flatpak can fetch the required Freedesktop runtime if it is missing. Verify the
 download first with `sha256sum --ignore-missing -c SHA256SUMS` in the directory
 containing the downloaded assets and checksum file.
 
-The development build allows networking and Wayland, with X11 fallback and shared IPC for X11 compatibility. The application
+The 1.1 beta allows networking and Wayland, with X11 fallback and shared IPC for X11 compatibility. The application
 ID grants the session bus name used for single-instance actions. File forwarding
 uses the document portal. The app requires a working desktop portal backend for
 file dialogs.
@@ -234,12 +234,34 @@ when you upgrade. Each format has its own library.
 
 | Installation | Library folder |
 | --- | --- |
-| Flatpak 1.1 Beta 1 | `~/.var/app/io.github.fagioli.FeedLizard-COSMIC/data/feedlizard/` |
+| Flatpak 1.1 Beta 1 and Beta 2 | `~/.var/app/io.github.fagioli.FeedLizard-COSMIC/data/feedlizard/` |
 | Flatpak 1.0.0 | `~/.var/app/io.github.feedlizard.FeedLizard/data/feedlizard/` |
 | Native package or source build | `~/.local/share/feedlizard/` or `$XDG_DATA_HOME/feedlizard/` if set |
 
 If you set `FEEDLIZARD_DB_PATH`, back up that file and any accompanying
 `-wal` and `-shm` files instead.
+
+**FeedLizard 1.1 Beta 2 uses schema 11.** It records up to 500 recent
+articles and the last reading session in the local library. Before changing
+an existing database, FeedLizard uses the SQLite backup API and checks
+the integrity and version of the copy. The sibling file is named
+`<library>.pre-v<old version>-<unique suffix>.sqlite3`. Failure to create
+or verify the copy stops the upgrade. The copy is unencrypted and remains
+until you remove it. Clearing History does not erase prior backups.
+
+To go back, quit FeedLizard, set aside the newer database and its WAL and
+SHM files, and copy the verified backup for the older version into place
+under the original database name. Launch the corresponding older build.
+
+Schema 10 keeps formatted feed
+descriptions separate from list previews. The first refresh after upgrading
+requests a new copy of feeds with previously flattened descriptions.
+Only entries still in those feeds can be repaired from the feed itself.
+
+Schema 9 added favorite, notification
+and archived feed flags, reading-state timestamps, offline retry state and
+portable backup settings. Keep the entire pre-upgrade library if you may
+return to Beta 1 or earlier.
 
 **FeedLizard 1.1 Beta 1 upgrades the library to schema 8.** It adds a
 sequence number for saved positions so Continue Reading can sort by recent

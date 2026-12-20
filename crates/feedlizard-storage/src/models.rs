@@ -12,6 +12,8 @@ pub struct FolderRecord {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeedRecord {
+    pub favorite: bool,
+    pub notify: bool,
     pub stable_id: String,
     pub normalized_url: String,
     pub fetch_url: String,
@@ -46,6 +48,8 @@ pub struct RefreshMetadata {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArticleListItem {
+    /// Estimated size of the text available in this edition, before visiting a site.
+    pub edition_words: usize,
     pub stable_id: String,
     pub feed_stable_id: String,
     pub feed_name: String,
@@ -118,9 +122,11 @@ pub struct ReadingPosition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArticleScope<'a> {
     Library,
+    Morning { start: i64, end: i64 },
     Unread,
     Starred,
     Continue,
+    History,
     Today { start: i64, end: i64 },
     Later,
     Filtered(&'a ArticleFilter),

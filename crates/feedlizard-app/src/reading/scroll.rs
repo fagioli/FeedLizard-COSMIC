@@ -97,6 +97,8 @@ impl Place {
 // next resize never interprets an old pixel offset against newly wrapped text.
 #[derive(Default)]
 struct Layout {
+    pending_match: Option<(usize, f32)>,
+    following_match: bool,
     geometry: Option<(Size, Size)>,
     place: Option<Place>,
     y: f32,
@@ -110,6 +112,7 @@ impl Layout {
         if (self.y - y).abs() > 0.5 {
             self.y = y;
             self.place = None;
+            self.following_match = false;
         }
     }
 
@@ -135,6 +138,17 @@ impl Layout {
             .place
             .and_then(|p| p.offset(&rows, end))
             .unwrap_or(current);
+        if let Some((index, line)) = self.pending_match.take()
+            && let Ok(i) = rows.binary_search_by_key(&index, |row| row.index)
+        {
+            self.following_match = true;
+            let top = rows[i].top + line;
+            let context = (pane.height / 3.).min(112.);
+            if top < self.y + 8. || top + 44. > self.y + pane.height {
+                self.y = (top - context).clamp(0., end);
+            }
+            self.place = Place::capture(&rows, self.y, end);
+        }
         self.geometry = Some((pane, body));
         self.rows = rows;
         self.y
@@ -150,6 +164,73 @@ pub(super) struct Tracker(Arc<Mutex<Layout>>);
 pub struct Session(Weak<Mutex<Layout>>);
 
 impl Tracker {
+    pub fn show_match(&mut self, block: usize, line: f32) {
+        *self = Self::default();
+        self.0.lock().unwrap().pending_match = Some((block, line));
+    }
+
+    pub fn page_anchor(&self, doc: &feedlizard_reader::Document) -> Option<usize> {
+        let (index, fraction) = match self.0.lock().unwrap().bookmark()? {
+            Place::Inside(index, fraction) => (index, fraction),
+            Place::Before(index, _) => (index, 0.),
+            Place::Start => return Some(0),
+            Place::End => return None,
+        };
+        let length = |block: &feedlizard_reader::Block| {
+            block
+                .as_text()
+                .map_or(1, |(_, text, _)| super::pages::text_length(text))
+        };
+        let len = length(doc.blocks.get(index)?);
+        let start = doc.blocks[..index].iter().map(length).sum::<usize>();
+        Some(start + ((fraction * len as f32) as usize).min(len.saturating_sub(1)))
+    }
+
+    pub fn from_page(doc: &feedlizard_reader::Document, offset: usize) -> Self {
+        let mut tracker = Self::default();
+        let mut left = offset;
+        for (index, block) in doc.blocks.iter().enumerate() {
+            let len = block
+                .as_text()
+                .map_or(1, |(_, text, _)| super::pages::text_length(text));
+            if left < len {
+                if left == 0
+                    && !matches!(
+                        block.as_text(),
+                        Some((super::PageStyle::TableRow { .. }, ..))
+                    )
+                {
+                    tracker.jump_to(index);
+                } else {
+                    tracker.0.lock().unwrap().place =
+                        Some(Place::Inside(index, left as f32 / len as f32));
+                }
+                break;
+            }
+            left -= len;
+        }
+        tracker
+    }
+
+    pub fn current_block(&self) -> usize {
+        match self.0.lock().unwrap().bookmark() {
+            Some(Place::Inside(i, _) | Place::Before(i, _)) => i,
+            Some(Place::End) => usize::MAX,
+            _ => 0,
+        }
+    }
+
+    // A heading can move while the outline is open (resize, zoom or a late
+    // image). Measure the newly mounted article rather than using old pixels.
+    pub fn jump_to(&mut self, block: usize) {
+        *self = Self::default();
+        self.0.lock().unwrap().place = Some(if block == 0 {
+            Place::Start
+        } else {
+            Place::Before(block, -16.)
+        });
+    }
+
     pub fn saved_anchor(&self) -> Option<u32> {
         self.0.lock().unwrap().bookmark().and_then(Place::encode)
     }
@@ -166,18 +247,33 @@ impl Tracker {
         session.0.ptr_eq(&Arc::downgrade(&self.0))
     }
 
-    pub fn changed(&self, viewport: Viewport) -> Option<Task<f32>> {
+    pub fn changed(
+        &self,
+        viewport: Viewport,
+        target: impl FnOnce() -> Option<(usize, f32)>,
+    ) -> Option<Task<f32>> {
         let geometry = (viewport.bounds().size(), viewport.content_bounds().size());
         let mut layout = self.0.lock().unwrap();
         if layout.geometry == Some(geometry) {
             layout.scrolled(viewport.absolute_offset().y);
             return layout.clamped().then(Task::none);
         }
-        Some(operate(Measure {
+        // Recompute the line only during reflow. Scrolling by hand releases
+        // the match so normal reading never snaps back to it.
+        if layout.following_match {
+            layout.pending_match = target();
+            layout.following_match = layout.pending_match.is_some();
+        }
+        Some(self.measure(false))
+    }
+
+    pub fn measure(&self, explicit_jump: bool) -> Task<f32> {
+        operate(Measure {
             layout: Arc::downgrade(&self.0),
             measured: Vec::new(),
             progress: None,
-        }))
+            explicit_jump,
+        })
     }
 }
 
@@ -186,6 +282,7 @@ struct Measure {
     layout: Weak<Mutex<Layout>>,
     measured: Vec<Block>,
     progress: Option<f32>,
+    explicit_jump: bool,
 }
 
 impl Operation<f32> for Measure {
@@ -239,7 +336,7 @@ impl Operation<f32> for Measure {
                 y: Some(y),
             });
         }
-        if !layout.clamped() {
+        if self.explicit_jump || !layout.clamped() {
             self.progress = Some(if end > 0. { y / end } else { 0. });
         }
     }
@@ -256,6 +353,31 @@ mod tests {
 
     fn row(index: usize, top: f32, height: f32) -> Block {
         Block { index, top, height }
+    }
+
+    #[test]
+    fn find_keeps_a_match_visible_on_resize_until_the_reader_scrolls() {
+        let mut layout = Layout {
+            pending_match: Some((1, 600.)),
+            ..Layout::default()
+        };
+        let rows = vec![row(1, 100., 1100.)];
+        let body = Size::new(650., 1200.);
+        let pane = Size::new(650., 480.);
+        assert_eq!(layout.reflow(pane, body, rows, 0.), 588.);
+        assert!(layout.following_match);
+        layout.pending_match = Some((1, 1900.));
+        assert_eq!(
+            layout.reflow(
+                Size::new(320., 480.),
+                Size::new(320., 2600.),
+                vec![row(1, 100., 2500.)],
+                588.
+            ),
+            1888.
+        );
+        layout.scrolled(1600.);
+        assert!(!layout.following_match);
     }
 
     #[test]

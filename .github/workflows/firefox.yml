@@ -1,0 +1,71 @@
+name: Firefox extension
+
+on:
+  pull_request:
+    paths: ["firefox/**", ".github/workflows/firefox.yml"]
+  push:
+    branches: [main]
+    paths: ["firefox/**", ".github/workflows/firefox.yml"]
+  workflow_dispatch:
+    inputs:
+      sign:
+        description: Submit this build to Mozilla for unlisted signing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: firefox
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24.x"
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: python3 -m unittest discover -s tests
+      - run: npm run lint
+      - run: npm run build
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: firefox-temporary-test
+          path: dist/firefox/*.zip
+          if-no-files-found: error
+
+  sign:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.sign && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: firefox-signing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24.x"
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - name: Request unlisted Mozilla signature
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.WEB_EXT_API_KEY }}
+          WEB_EXT_API_SECRET: ${{ secrets.WEB_EXT_API_SECRET }}
+        run: |
+          test -n "$WEB_EXT_API_KEY" && test -n "$WEB_EXT_API_SECRET" || exit 1
+          npm run sign:unlisted
+      - run: python3 stage.py ../dist/mozilla/*.xpi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: firefox-signed
+          path: dist/firefox-release/
+          if-no-files-found: error

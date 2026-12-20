@@ -213,7 +213,11 @@ impl Applet {
             .push(self.mark(30))
             .push(text::heading("FeedLizard").size(16).width(Fill));
         let running = self.status.owner().is_some();
-        if running && self.notice == Some(Notice::RefreshRequested) {
+        if matches!(&self.status,Status::Live(_,s) if s.refreshing) {
+            header = header
+                .push(text::caption_heading("Refreshing…").class(theme::Text::Accent))
+                .push(widget::indeterminate_circular().size(15.));
+        } else if running && self.notice == Some(Notice::RefreshRequested) {
             header = header
                 .push(text::caption_heading("Refresh requested").class(theme::Text::Accent))
                 .push(icon::from_name("object-select-symbolic").size(16));
@@ -231,7 +235,30 @@ impl Applet {
             .spacing(10)
             .push(widget::container(header).padding([2, 4]));
         match &self.status {
-            Status::Live(_, state) => body = body.push(self.inbox(state)),
+            Status::Live(_, state) => {
+                body = body.push(self.inbox(state));
+                if !state.headlines.is_empty() {
+                    let mut latest = Column::new()
+                        .spacing(6)
+                        .push(text::caption_heading("Latest unread").class(theme::Text::Accent));
+                    for title in &state.headlines {
+                        latest = latest.push(text::caption(title.as_str()));
+                    }
+                    body = body.push(widget::scrollable(latest).height(110));
+                }
+                if state.supports_later {
+                    body = body.push(
+                        button::text("Read Later")
+                            .leading_icon(
+                                icon::from_svg_bytes(
+                                    include_bytes!("../../../data/icons/later.svg").as_slice(),
+                                )
+                                .symbolic(true),
+                            )
+                            .on_press_maybe(self.action(Action::Later)),
+                    );
+                }
+            }
             status => {
                 let help = if *status == Status::Offline {
                     "Open the reader to see live unread counts."

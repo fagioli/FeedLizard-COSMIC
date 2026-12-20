@@ -8,7 +8,7 @@ Type=Application
 Categories=Network;News;
 Keywords=RSS;Atom;Feeds;News;Reader;
 StartupNotify=true
-MimeType=application/rss+xml;application/atom+xml;application/feed+json;text/x-opml;
+MimeType=application/rss+xml;application/atom+xml;application/feed+json;text/x-opml;x-scheme-handler/feedlizard;
 Actions=Unread;Starred;AddFeed;
 
 [Desktop Action Unread]

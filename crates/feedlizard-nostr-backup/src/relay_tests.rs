@@ -42,7 +42,7 @@ async fn local_client(responses: &[Response]) -> RelayClient {
                             if let Some(event) = &saved
                                 && msg[2]["authors"][0] == event["pubkey"]
                                 && msg[2]["kinds"][0] == EVENT_KIND
-                                && msg[2]["#d"][0] == EVENT_IDENTIFIER
+                                && msg[2]["#d"][0] == event["tags"][0][1]
                             {
                                 let item = json!(["EVENT", msg[1], event]);
                                 ws.send(Message::text(item.to_string())).await.unwrap();
@@ -99,4 +99,42 @@ async fn timeouts_preserve_receipts_and_do_not_imply_empty_history() {
 #[test]
 fn production_relay_configuration_requires_tls() {
     assert!(RelayClient::new(vec!["ws://127.0.0.1:9999".into()]).is_err());
+}
+
+#[tokio::test]
+async fn reading_events_roundtrip_five_relays_and_stay_out_of_backups() {
+    let client = local_client(&[Response::Accept; 5]).await;
+    let key = generate_key().unwrap().nsec;
+    let id = feedlizard_core::identity::article_id(
+        &feedlizard_core::identity::feed_id("https://example.com/feed/"),
+        Some("story-1"),
+        None,
+        None,
+        None,
+    );
+    let item = feedlizard_core::reading_sync::State {
+        id,
+        read: true,
+        read_at: 99800,
+        star: true,
+        star_at: 99111,
+        full: true,
+        progress: 0.525,
+        position_at: 99110,
+    };
+    let reference: Vec<feedlizard_core::reading_sync::State> = serde_json::from_str(include_str!(
+        "../../../fixtures/compatibility/reading-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(reference, std::slice::from_ref(&item));
+    let event = create_reading_event(&key, std::slice::from_ref(&item), 100).unwrap();
+    let receipt = client.publish(&event).await.unwrap();
+    assert_eq!(receipt.successful_relays, 5);
+    let (items, partial) = client.fetch_reading(&key, 105).await.unwrap();
+    assert!(!partial);
+    assert_eq!(items, vec![item]);
+    assert!(matches!(
+        client.fetch_history(&key).await,
+        Err(BackupError::NotFound)
+    ));
 }

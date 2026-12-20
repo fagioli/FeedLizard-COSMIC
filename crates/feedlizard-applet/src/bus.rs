@@ -38,6 +38,7 @@ pub enum Action {
     Launch,
     Open,
     Unread,
+    Later,
     Folder(i64),
     Refresh,
 }
@@ -47,7 +48,14 @@ fn parse(json: &str) -> Option<IntegrationState> {
         return None;
     }
     let state: IntegrationState = serde_json::from_str(json).ok()?;
-    if state.protocol_version != 1 || state.total_unread < 0 || state.folders.len() > SUMMARY_LIMIT
+    if state.headlines.len() > 3
+        || state
+            .headlines
+            .iter()
+            .any(|s| s.chars().count() > 72 || s.contains(char::is_control))
+        || state.protocol_version != 1
+        || state.total_unread < 0
+        || state.folders.len() > SUMMARY_LIMIT
     {
         return None;
     }
@@ -194,6 +202,7 @@ pub async fn invoke(action: Action, owner: Option<String>) -> Result<(), &'stati
         Action::Launch => return launch().await,
         Action::Open => "OpenFeedLizard",
         Action::Unread => "OpenUnread",
+        Action::Later => "OpenReadLater",
         Action::Folder(id) if id <= 0 => return Err("Invalid folder"),
         Action::Folder(_) => "OpenFolder",
         Action::Refresh => "Refresh",
@@ -277,7 +286,21 @@ mod tests {
 
     #[test]
     fn snapshots_are_bounded_and_versioned() {
-        assert_eq!(parse(VALID).unwrap().total_unread, 8);
+        let old = parse(VALID).unwrap();
+        assert_eq!(old.total_unread, 8);
+        assert!(!old.supports_later && !old.refreshing && old.headlines.is_empty());
+        let mut live = old;
+        live.headlines = vec!["Preview".into(); 3];
+        live.refreshing = true;
+        live.supports_later = true;
+        assert_eq!(
+            parse(&serde_json::to_string(&live).unwrap()),
+            Some(live.clone())
+        );
+        live.headlines.push("Extra".into());
+        assert!(parse(&serde_json::to_string(&live).unwrap()).is_none());
+        live.headlines = vec!["x".repeat(73)];
+        assert!(parse(&serde_json::to_string(&live).unwrap()).is_none());
         assert!(parse(&VALID.replace("version\":1", "version\":2")).is_none());
         assert!(parse(&VALID.replace("News", &"a".repeat(501))).is_none());
         assert!(parse(&VALID.replace("News", &"a".repeat(MAX_JSON))).is_none());
@@ -324,6 +347,9 @@ mod tests {
             self.1.try_send(token).unwrap();
         }
 
+        fn open_read_later(&self) {
+            self.0.try_send(-1).unwrap();
+        }
         fn open_folder(&self, id: i64) {
             self.0.try_send(id).unwrap();
         }
@@ -381,6 +407,8 @@ mod tests {
                 );
                 invoke(Action::Folder(2), Some(name.clone())).await.unwrap();
                 assert_eq!(folders.recv().await, Some(2));
+                invoke(Action::Later, Some(name.clone())).await.unwrap();
+                assert_eq!(folders.recv().await, Some(-1));
                 activate(name.clone(), "activation".into()).await;
                 assert_eq!(received.recv().await.as_deref(), Some("activation"));
                 if let Some(old) = &previous {

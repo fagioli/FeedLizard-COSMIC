@@ -20,7 +20,9 @@ pub enum OwnedScope {
     Unread,
     Starred,
     Continue,
+    History,
     Today,
+    Morning,
     Later,
     Filtered(Box<feedlizard_storage::SmartFolder>),
     Feed(String),
@@ -36,7 +38,8 @@ fn day_window(now: &jiff::ZonedDateTime) -> Result<ArticleScope<'static>, jiff::
 
 impl OwnedScope {
     pub fn tracks_day(&self) -> bool {
-        matches!(self, Self::Today) || matches!(self,Self::Filtered(s) if s.filter.days>0)
+        matches!(self, Self::Today | Self::Morning)
+            || matches!(self,Self::Filtered(s) if s.filter.days>0)
     }
 
     fn borrowed(&self) -> Result<ArticleScope<'_>, String> {
@@ -45,7 +48,16 @@ impl OwnedScope {
             Self::Unread => ArticleScope::Unread,
             Self::Starred => ArticleScope::Starred,
             Self::Continue => ArticleScope::Continue,
+            Self::History => ArticleScope::History,
             Self::Feed(id) => ArticleScope::Feed(id),
+            Self::Morning => {
+                let ArticleScope::Today { start, end } =
+                    day_window(&jiff::ZonedDateTime::now()).map_err(|e| e.to_string())?
+                else {
+                    unreachable!()
+                };
+                ArticleScope::Morning { start, end }
+            }
             Self::Today => day_window(&jiff::ZonedDateTime::now()).map_err(|e| e.to_string())?,
             Self::Later => ArticleScope::Later,
             Self::Filtered(s) => ArticleScope::Filtered(&s.filter),
@@ -56,10 +68,23 @@ impl OwnedScope {
 
 #[derive(Debug)]
 pub enum Command {
+    Undo(i64),
+    Archive(String),
+    Favorite(String, bool, bool),
+    Snapshot(PathBuf, String),
+    RetryOffline(i64),
+    DownloadFailed(i64),
     LoadNavigation,
-    LoadArticles(OwnedScope),
-    LoadMore(OwnedScope, PageCursor),
-    Search(String),
+    LoadArticles {
+        scope: OwnedScope,
+        query: String,
+        serial: u64,
+        after: Option<PageCursor>,
+    },
+    Visit(String, String),
+    Session(String),
+    RestoreSession,
+    ClearHistory,
     OpenArticle(String),
     SavePosition {
         id: String,
@@ -67,6 +92,7 @@ pub enum Command {
         position: ReadingPosition,
     },
     RefreshArticleState(String),
+    Opened(String),
     ToggleRead(String),
     ToggleStar(String),
     SetLater {
@@ -118,6 +144,8 @@ pub enum Command {
 #[derive(Debug)]
 pub enum Event {
     SmartSaved(Box<feedlizard_storage::SmartFolder>),
+    Retry(Vec<(i64, String, String)>),
+    UndoAvailable(i64, bool),
     Navigation {
         smart: Vec<feedlizard_storage::SmartFolder>,
         feeds: Vec<FeedRecord>,
@@ -125,16 +153,16 @@ pub enum Event {
         unread_by_feed: Vec<(String, i64)>,
         stats: LibraryStats,
     },
+    Session(Option<String>),
+    ClearedHistory,
     Articles {
+        serial: u64,
         scope: OwnedScope,
         items: Vec<ArticleListItem>,
         next: Option<PageCursor>,
         append: bool,
     },
-    SearchResults {
-        query: String,
-        items: Vec<ArticleListItem>,
-    },
+    PageFailed(OwnedScope, u64, String),
     Article {
         article: Box<FullArticle>,
         feed: Option<ReadingPosition>,
@@ -261,9 +289,8 @@ fn run(
             && matches!(
                 command,
                 Command::LoadNavigation
-                    | Command::LoadArticles(_)
-                    | Command::LoadMore(..)
-                    | Command::Search(_)
+                    | Command::LoadArticles { .. }
+                    | Command::RestoreSession
                     | Command::OpenArticle(_)
                     | Command::RefreshArticleState(_)
             )
@@ -295,10 +322,26 @@ fn run(
                 }
             }
         }
+        let removal = matches!(command, Command::SetLater { save: false, .. });
+        let undo = if removal
+            || matches!(
+                command,
+                Command::ToggleRead(_)
+                    | Command::MarkAllRead(_)
+                    | Command::SetRead { read: true, .. }
+            ) {
+            library.begin_undo().ok()
+        } else {
+            None
+        };
         let result = handle(&mut library, command);
+        let undo = undo.filter(|seq| library.finish_undo(*seq).unwrap_or(false));
         match result {
             Ok(event) => {
                 let _ = events.send(event);
+                if let Some(seq) = undo {
+                    let _ = events.send(Event::UndoAvailable(seq, removal));
+                }
             }
             Err(error) => {
                 let _ = events.send(Event::Error(error));
@@ -309,6 +352,34 @@ fn run(
 
 fn handle(library: &mut Library, command: Command) -> Result<Event, String> {
     match command {
+        Command::Undo(seq) => {
+            library.undo(seq, unix_now()).map_err(|e| e.to_string())?;
+            Ok(Event::MutationComplete)
+        }
+        Command::Favorite(id, on, notify) => {
+            library
+                .favorite(&id, on, notify)
+                .map_err(|e| e.to_string())?;
+            Ok(Event::MutationComplete)
+        }
+        Command::Snapshot(path, prefs) => {
+            library.snapshot(&path, &prefs).map_err(|e| e.to_string())?;
+            Ok(Event::Notice("Library backup saved".into()))
+        }
+        Command::DownloadFailed(generation) => library
+            .failed_download(generation, unix_now())
+            .map(|_| Event::Done)
+            .map_err(|e| e.to_string()),
+        Command::RetryOffline(after) => library
+            .offline_queue(after, unix_now())
+            .map(Event::Retry)
+            .map_err(|e| e.to_string()),
+        Command::Archive(id) => {
+            library
+                .unsubscribe_preserving_saved(&id)
+                .map_err(|e| e.to_string())?;
+            Ok(Event::FeedRemoved)
+        }
         Command::SaveSmart(mut folder) => {
             folder.id = Some(
                 library
@@ -330,33 +401,62 @@ fn handle(library: &mut Library, command: Command) -> Result<Event, String> {
                 .map_err(|error| error.to_string())?,
             stats: library.stats().map_err(|error| error.to_string())?,
         }),
-        Command::LoadArticles(scope) => {
-            let page = library
-                .article_page(scope.borrowed()?, 100, None)
-                .map_err(|error| error.to_string())?;
-            Ok(Event::Articles {
-                scope,
-                items: page.items,
-                next: page.next,
-                append: false,
-            })
+        Command::Visit(id, state) => {
+            library
+                .record_visit(&id, &state)
+                .map_err(|e| e.to_string())?;
+            Ok(Event::Done)
         }
-        Command::LoadMore(scope, cursor) => {
-            let page = library
-                .article_page(scope.borrowed()?, 100, Some(&cursor))
-                .map_err(|error| error.to_string())?;
-            Ok(Event::Articles {
-                scope,
-                items: page.items,
-                next: page.next,
-                append: true,
-            })
+        Command::Session(state) => {
+            library
+                .set_setting("session", &state)
+                .map_err(|e| e.to_string())?;
+            Ok(Event::Done)
         }
-        Command::Search(query) => {
-            let items = library
-                .search(&query, 100)
-                .map_err(|error| error.to_string())?;
-            Ok(Event::SearchResults { query, items })
+        Command::RestoreSession => {
+            let saved = library.setting("session").map_err(|e| e.to_string())?;
+            let state = saved.and_then(|raw| {
+                let mut json = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
+                if let Some(id) = json["article"].as_str()
+                    && library.full_article(id).is_err()
+                {
+                    json["article"] = serde_json::Value::Null;
+                }
+                Some(json.to_string())
+            });
+            Ok(Event::Session(state))
+        }
+        Command::ClearHistory => {
+            library.clear_history().map_err(|e| e.to_string())?;
+            Ok(Event::ClearedHistory)
+        }
+        Command::LoadArticles {
+            scope,
+            query,
+            serial,
+            after,
+        } => {
+            let result = if query.is_empty() {
+                scope.borrowed().and_then(|view| {
+                    library
+                        .article_page(view, 100, after.as_ref())
+                        .map_err(|e| e.to_string())
+                })
+            } else {
+                library
+                    .search_page(&query, 100, after.as_ref())
+                    .map_err(|e| e.to_string())
+            };
+            match result {
+                Ok(page) => Ok(Event::Articles {
+                    scope,
+                    serial,
+                    items: page.items,
+                    next: page.next,
+                    append: after.is_some(),
+                }),
+                Err(error) => Ok(Event::PageFailed(scope, serial, error)),
+            }
         }
         Command::RefreshArticleState(id) => library
             .full_article(&id)
@@ -422,6 +522,7 @@ fn handle(library: &mut Library, command: Command) -> Result<Event, String> {
                 .map_err(|e| e.to_string())?;
             Ok(Event::Done)
         }
+        Command::Opened(id) => handle(library, Command::SetRead { id, read: true }),
         Command::ToggleRead(id) => {
             let read = library
                 .toggle_article_read(&id, unix_now())

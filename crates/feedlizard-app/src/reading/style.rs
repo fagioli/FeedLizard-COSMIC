@@ -40,7 +40,7 @@ pub struct ReaderStyle {
 
 // Some font databases map the generic Serif to a missing family. Choose
 // from the renderer’s own inventory so measurement and drawing agree.
-pub(super) fn serif_font() -> Font {
+pub(crate) fn serif_font() -> Font {
     static FACE: std::sync::OnceLock<Font> = std::sync::OnceLock::new();
     *FACE.get_or_init(|| {
         let system = cosmic::iced::advanced::graphics::text::font_system()

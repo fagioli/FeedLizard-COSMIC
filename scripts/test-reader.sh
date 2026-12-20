@@ -80,6 +80,22 @@ sleep 0.5
 timeout 15 xdotool windowsize --sync "$window" 420 620
 forward --add-feed
 sleep 0.5
+# Only current packages accept browser links. Keep the legacy upgrade fixture intact.
+if [[ -n ${panel_service:-} ]]; then
+    feeds_before=$(sqlite3 -readonly "$database" 'SELECT count(*) FROM feeds')
+    xdotool type draft
+    forward 'feedlizard://subscribe?url=https%3A%2F%2Fexample.com%2Fatom.xml'
+    sleep 0.5
+    xdotool key Escape
+    # Render the queued review, then remove and restore its origin label.
+    sleep 0.5
+    kill -0 "$pid"
+    xdotool key ctrl+a BackSpace
+    sleep 0.5
+    xdotool type example.org
+    sleep 0.5
+    expect_sql 'SELECT count(*) FROM feeds' "$feeds_before"
+fi
 xdotool key Escape
 stop
 

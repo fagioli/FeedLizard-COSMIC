@@ -15,11 +15,12 @@ and no telemetry.
 ## Install FeedLizard
 
 [Download 1.0.0 stable](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.0.0)
-or [try 1.1 Beta 1](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-beta.1).
+or [try 1.1 Beta 2](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-beta.2).
 
 **Before trying the beta**, quit the reader and [back up your library](docs/DISTRIBUTION.md#repository-retention-and-rollback).
-The Debian package upgrades the existing database. You need the original backup to return to 1.0.
-The beta Flatpak has a separate library. [Copy your 1.0 library](docs/DISTRIBUTION.md#moving-a-library-from-the-10-flatpak)
+The Debian package upgrades the existing database. The beta Flatpak shares a library
+with 1.1 Beta 1 and uses a separate library from 1.0. Keep your original backup
+to return to 1.0 or Beta 1. [Copy your 1.0 library](docs/DISTRIBUTION.md#moving-a-library-from-the-10-flatpak)
 before the first launch if you want to keep your history.
 
 Choose one package for your computer. For most desktops, start with the Flatpak.
@@ -80,11 +81,75 @@ window to use a single pane. Switch between **Scroll** and **Pages**, or open
 the space available. Change the text size from 80% to 160% and choose the system,
 light or dark appearance in **Preferences**.
 
-### Reading features in 1.1 Beta 1
+### New in 1.1 Beta 2
 
-[Back up your library](docs/DISTRIBUTION.md#repository-retention-and-rollback)
-before trying this build. It upgrades the database to schema 8. Keep a
-separate copy if you want to return to the 1.0 release.
+Beta 2 uses **schema 11**. Before upgrading an existing
+library, FeedLizard saves a verified, unencrypted SQLite copy beside it.
+Keep that file private and make a separate backup before testing. Earlier
+builds cannot open the upgraded database. Beta 1 used schema 8.
+
+- **Connect Firefox…** on the welcome screen or under **Preferences →
+  Browser integration** offers an optional feed picker. Press **Alt+Shift+L**
+  in Firefox to find feeds, or right-click a link and choose **Open in
+  FeedLizard**. Review the address before adding it. Use the [temporary Firefox test ZIP](firefox/README.md#temporary-installation)
+  until a Mozilla-signed download is available.
+- Click an article photo to enlarge it. Choose **Save Image…** (**Save…** in
+  a narrow window) or press **Ctrl+S** and choose a new filename. The viewer
+  saves the original file from the local cache, even offline. If the original
+  has expired, it saves the full displayed image as a PNG. Zooming and
+  panning never crop the saved file. Scroll to zoom, drag or use the arrows
+  to pan, press **Ctrl+0** to fit and **Esc** to return to the article.
+- **History** (Ctrl+8) lists the last 500 distinct stories you opened on
+  this device. Clear History also forgets the last session. It preserves
+  read status, reading positions, bookmarks and stars. A normal launch
+  restores your last section or article. Opening an external link or using
+  an explicit launch action takes priority.
+- Press **?** or **F1** for keyboard shortcuts. Preferences includes high
+  contrast light and dark appearances. Library search loads further
+  results as you scroll.
+
+For older stories saved as a single long line, the reader adds spacing
+between groups of sentences, even offline. Refresh the feed and reopen
+the story to recover the publisher’s paragraph breaks and links. If it
+has dropped out of the feed, try **Full article**.
+
+- Choose **Up next** at the end of a story, or press **J** to open the
+  next article in the current list. Press **K** to go back one story.
+  In Pages and Book View the last page has a separate next-story button.
+  The arrows only turn pages. Previewing a headline leaves it unread.
+- Press **Ctrl+F** while reading to find a word or phrase in the open article.
+  The gold highlight marks the current result. Use **Enter** or **F3** to
+  move forward and hold Shift to go back. Clear the field to return to
+  where you started, or press **Esc** to stay at the match. Find works
+  offline in Scroll, Pages and Book View. On narrow windows, look under **…**.
+- Press **C** in Scroll, Pages or Book View to see the article's headings.
+  Select a section or use the arrow keys and Enter. Esc closes Contents
+  without moving your place. On narrow windows, find Contents under **…**.
+  The control appears on articles with section headings.
+- Simple data tables keep labels and values together. Pages turns between
+  rows. Complex tables, including merged cells, keep the linear reading order.
+- Right-click a subscription, open **Manage Feed**, then choose **Favorite**.
+  **Morning Edition** (Ctrl+7) brings together today’s stories from those
+  feeds. The newest story leads, followed by groups from the same publication
+  and other headlines. The reading estimate covers the stories loaded so far.
+  Press **V** to switch to a list without changing the rest of the library.
+- Press **F10** while reading for Focus Mode. After four seconds the Book
+  View toolbar hides. Move the pointer to the top or press Tab to reveal it.
+  Press F10 to keep the toolbar visible or Esc to exit Book View.
+- Choose **Undo** in the notification after marking stories read or
+  removing a bookmark. An undone bookmark gets its offline text back.
+  When unsubscribing, **Keep Saved Stories** retains stars and Read Later
+  items. **Delete All** permanently removes all articles in that feed.
+- Open **Preferences → Feed health, offline reading and alerts** to review
+  recent failures and retry a feed. You can enable desktop alerts for favorite
+  feeds or comma-separated headline keywords. Individual feeds have their
+  own switch in Manage Feed. Choose an automatic refresh interval in
+  Preferences. Alerts report a count and keep titles off the lock screen.
+- The panel can open Read Later, indicate refresh activity and show the
+  three latest unread titles when you explicitly enable previews.
+  [Read how the panel shares data](docs/DESKTOP_INTEGRATION.md).
+
+### Also in the 1.1 beta
 
 - **Magazine view** (V) arranges articles in cards that adapt to the window.
   Choose the layout button beside search to switch views. The compact list
@@ -125,12 +190,16 @@ publisher’s page. You can switch back to **Feed text**. Offline, you can
 search and read the text saved from feeds. Full articles and uncached images
 may need a connection.
 
-In 1.1 Beta 1, saving to **Read Later** keeps the feed entry and
+In the 1.1 beta, saving to **Read Later** keeps the feed entry and
 attempts to fetch the publisher’s page for offline reading. **Full text offline**
 means the extracted article is on this device. **Saved from feed** means only
 the feed entry is available. Choose **Full article** when online to try again.
-Images may still need a connection. Removing the bookmark discards its offline
-copy. Unsubscribing removes the feed’s articles, including saved ones.
+In Beta 2, missing text downloads retry while FeedLizard
+is open, including when the desktop reports that connectivity returned.
+Failed downloads back off up to a day. You can turn retries off and enable
+caching for up to eight images per new download in Library preferences.
+Images share the normal disk cache and may expire. Both features can
+contact publishers. Removing a bookmark discards its offline copy.
 
 ### Keyboard shortcuts
 
@@ -140,7 +209,8 @@ neighboring article directly.
 | Keys | Action |
 | --- | --- |
 | V | Switch between list and magazine views (1.1 beta) |
-| J / K | Move to the next or previous article |
+| C | Open or close article contents (1.1 Beta 2) |
+| J / K | Move to the next or previous article, including in Book View (1.1 Beta 2) |
 | Enter | Open the selection |
 | S / M | Toggle the selected article’s star or read status |
 | F | Switch between feed text and the full article |
@@ -148,17 +218,43 @@ neighboring article directly.
 | F11 | Toggle Book View |
 | ← / → | Turn pages in Pages or Book View |
 | Ctrl+Plus / Ctrl+Minus / Ctrl+0 | Enlarge, reduce or reset article text |
-| Ctrl+F or / | Search all articles |
+| / | Search all articles |
+| Ctrl+F | Search the library, or find text in the open article (1.1 Beta 2) |
+| Enter / Shift+Enter or F3 / Shift+F3 | Next or previous match in the article (1.1 Beta 2) |
 | Ctrl+Shift+F | Filter articles or edit a smart folder (1.1 beta) |
 | R or Ctrl+R | Refresh feeds |
 | Ctrl+1 / Ctrl+2 / Ctrl+3 | Open Unread, Library or Starred |
 | Ctrl+4 | Open Continue Reading (1.1 beta) |
 | Ctrl+5 / Ctrl+6 | Open Today or Read Later (1.1 beta) |
+| Ctrl+7 / Ctrl+8 | Open Morning Edition or History (1.1 Beta 2) |
+| ? / F1 | Open keyboard shortcuts (1.1 Beta 2) |
+| Ctrl+S | Save the photo in the image viewer (1.1 Beta 2) |
 | L | Save to or remove from Read Later (1.1 beta) |
 | Ctrl+N / Ctrl+D | Add a feed or open Discover Feeds |
 | Ctrl+O | Import OPML |
 | Ctrl+, | Open Preferences |
 | Esc | Close a dialog, exit Book View, clear search or go back |
+
+## Move the whole library
+
+In Beta 2, choose **Preferences → Back Up Library** and
+pick a new filename. The unencrypted file contains subscriptions, folders,
+smart folders, article text, Read Later copies, stars, positions, read history
+and preferences. Treat it as private. Keep your Nostr key separately.
+Image caches and secret-store contents are excluded.
+
+You can also use the command line. Run the first command on the source
+machine and the second on the new machine before launching the reader.
+
+```sh
+feedlizard --backup-library "$HOME/FeedLizard.feedlizard"
+feedlizard --restore-backup "$HOME/FeedLizard.feedlizard"
+```
+
+Only restore backups you created and trust. Restore checks the schema,
+database integrity and preference names. It requires a fresh library and
+preserves any existing preference files. Keep the original backup until you
+have checked the restored library.
 
 ## Keep a copy of your subscriptions
 
@@ -173,8 +269,16 @@ receipt. To restore, choose a snapshot, review the proposed changes and confirm
 the merge. Restore adds missing feeds and keeps your existing subscriptions
 unchanged. A single valid copy is enough.
 
-Both methods cover subscriptions, folders and custom names. Reading history,
-stars and saved articles stay on your device. Each Nostr backup is manual.
+Both methods cover subscriptions, folders and custom names. Each Nostr
+backup is manual and excludes article activity.
+
+Beta 2 adds a separate **Sync Reading Now** action in
+Nostr Backup. Use the same key on each Linux device. Sync on one, then
+the other, then the first again to exchange changes both ways. Each run
+merges matching stories and shares up to 160 recently changed article IDs,
+read states, stars and relative positions in encrypted form. Article text,
+local page numbers and Read Later bookmarks stay local. This is a bounded
+manual exchange. Use a full library backup for migration.
 Relays can see metadata such as the public key and timing, and may discard
 backups. See the [snapshot protocol](docs/NOSTR_BACKUP_PROTOCOL.md) for details.
 

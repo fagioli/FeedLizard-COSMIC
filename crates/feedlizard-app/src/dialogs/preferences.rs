@@ -4,7 +4,13 @@ use ashpd::desktop::file_chooser::{FileFilter, OpenFileRequest, SaveFileRequest}
 
 const MINUTES: [u32; 5] = [0, 15, 30, 60, 120];
 const INTERVALS: [&str; 5] = ["Manual", "15 minutes", "30 minutes", "1 hour", "2 hours"];
-const APPEARANCES: [&str; 3] = ["System", "Light", "Dark"];
+const APPEARANCES: [&str; 5] = [
+    "System",
+    "Light",
+    "Dark",
+    "Light · High contrast",
+    "Dark · High contrast",
+];
 const SUPPORT: Option<&str> = option_env!("FEEDLIZARD_SUPPORT_LIGHTNING_ADDRESS");
 
 pub(super) struct Settings {
@@ -110,19 +116,24 @@ impl Settings {
             .push(choice("Refresh feeds", &INTERVALS, interval, Msg::Interval))
             .push(text::caption("Refreshes add stories from the last 30 days. Older articles already in your library can stay longer."))
             .push(w::divider::horizontal::light())
+            .push(button::standard("Feed health, offline reading and alerts…").on_press(Msg::Options))
+            .push(button::standard("Back Up Library…").on_press(Msg::BackupFile))
+            .push(text::caption("Unencrypted file with articles, history, feeds and preferences. Choose a new filename and keep it private."))
+            .push(text::heading("Browser integration"))
+            .push(button::standard("Connect Firefox…").leading_icon(w::icon::from_name("web-browser-symbolic")).on_press(Msg::Firefox))
             .push(text::heading("Subscriptions"))
             .push(text::body("Import feeds and folders from another reader or save a portable copy."))
             .push(w::Row::new().spacing(8)
                 .push(button::standard("Import OPML").on_press(Msg::Import))
                 .push(button::standard("Export OPML").on_press(Msg::Export)))
             .push(button::standard("Nostr Backup…").leading_icon(w::icon::from_name("changes-prevent-symbolic")).on_press(Msg::Nostr))
-            .push(text::caption("Encrypt your subscriptions with your own Nostr key."))
+            .push(text::caption("Back up subscriptions or manually sync reading activity with your own key."))
             .push(w::divider::horizontal::light())
             .push(text::heading("Keyboard shortcuts"))
-            .push(text::body("J / K   Next or previous article     Enter   Open\nM   Read or unread     S   Star     R   Refresh\n/   Search     Esc   Back     O   Open in browser\nF   Full article     F11   Book view     ← / →   Turn page\nL   Save or remove from Read Later\nV   Switch list or magazine view\nCtrl + Shift + F   Filter articles\nCtrl + 4   Continue Reading\nCtrl + 5   Today     Ctrl + 6   Read Later\nCtrl + Shift + C   Copy article link"))
+            .push(text::body("J / K   Next or previous article     Enter   Open\nM   Read or unread     S   Star     R   Refresh\n/   Search     Esc   Back     O   Open in browser\nF   Full article     F10   Focus     F11   Book view     ← / →   Turn page\nL   Save or remove from Read Later\nV   Switch list or magazine view\nCtrl + Shift + F   Filter articles\nCtrl + 4   Continue Reading\nCtrl + 5   Today     Ctrl + 6   Read Later\nCtrl + 7   Morning Edition\nCtrl + Shift + C   Copy article link"))
             .push(w::divider::horizontal::light())
             .push(text::heading(format!("FeedLizard {}", version())))
-            .push(text::caption("Your library stays on this device. No account or telemetry."));
+            .push(text::caption("Works locally without an account. No telemetry."));
         if let Some(address) = SUPPORT.filter(|address| !address.trim().is_empty()) {
             content = content
                 .push(text::heading("Support FeedLizard"))

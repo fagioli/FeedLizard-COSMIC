@@ -1,9 +1,11 @@
 //! COSMIC dialogs. Dialog state lives here, while database, network and
 //! credential operations always go through the application's existing workers.
 mod filters;
+mod firefox;
 mod library;
 pub use filters::Rule;
 mod nostr;
+mod options;
 mod preferences;
 mod topics;
 mod welcome;
@@ -26,6 +28,9 @@ use zeroize::Zeroizing;
 pub use welcome::{empty, reader_welcome, welcome};
 
 pub enum Effect {
+    OpenExtension(String),
+    OpenFeed(String),
+    Options(options::Options),
     Storage(Storage),
     Filter(Box<feedlizard_storage::SmartFolder>),
     Network(Network),
@@ -42,6 +47,24 @@ pub enum Effect {
 
 #[derive(Clone)]
 pub enum Msg {
+    Firefox,
+    InstallFirefox,
+    FirefoxChecked(u64, Result<String, &'static str>),
+    CopyFirefoxUrl,
+    ClearHistory,
+    Shortcuts,
+    Options,
+    Favorite(bool),
+    Notify(bool),
+    RemoveAll(String),
+    Retry(String),
+    OfflineImages(bool),
+    Retries(bool),
+    Alerts(bool),
+    Terms(String),
+    Previews(bool),
+    BackupFile,
+    Snapshot(PathBuf),
     Add,
     Discover,
     NewFolder,
@@ -88,6 +111,7 @@ pub enum Msg {
     CopyKey,
     Saved(bool),
     RemoveKey,
+    SyncReading,
     BackUp,
     Restore,
     Preview(usize),
@@ -111,10 +135,15 @@ pub struct Dialogs {
     // in progress, or a second document that also needs a subscription URL.
     pending: VecDeque<Screen>,
     waiting_for_nostr: bool,
+    firefox_check: u64,
 }
 
 enum Screen {
+    Firefox(firefox::Setup),
+    Shortcuts,
+    Options(options::Options),
     Add {
+        review: bool,
         url: String,
         document: Option<String>,
     },
@@ -177,6 +206,10 @@ fn close() -> Element<'static, Msg> {
 }
 
 impl Dialogs {
+    pub fn showing_shortcuts(&self) -> bool {
+        matches!(self.screen, Some(Screen::Shortcuts))
+    }
+
     pub fn is_open(&self) -> bool {
         self.screen.is_some()
     }
@@ -193,10 +226,22 @@ impl Dialogs {
         self.screen = self.pending.pop_front();
     }
 
+    pub fn review_feed(&mut self, url: String) {
+        let same = |s: &Screen| matches!(s,Screen::Add{url:other,review:true,..} if other==&url);
+        if self.pending.len() < 8 && !self.screen.iter().chain(&self.pending).any(same) {
+            self.enqueue(Screen::Add {
+                review: true,
+                url,
+                document: None,
+            });
+        }
+    }
+
     pub fn missing_url(&mut self, document: String) {
         self.enqueue(Screen::Add {
             url: String::new(),
             document: Some(document),
+            review: false,
         });
     }
 
@@ -204,12 +249,15 @@ impl Dialogs {
         self.enqueue(Screen::Candidates { items, selected: 0 });
     }
 
-    pub fn view(&self) -> Option<Element<'_, Msg>> {
+    pub fn view(&self, feeds: &[FeedRecord]) -> Option<Element<'_, Msg>> {
         Some(match self.screen.as_ref()? {
+            Screen::Shortcuts => shortcuts(),
+            Screen::Firefox(setup) => setup.view(),
             Screen::Filters(editor) => editor.view(),
+            Screen::Options(o) => o.view(),
             Screen::Settings(settings) => settings.view(),
             Screen::Backup(backup) => backup.view(),
-            screen => library::view(screen),
+            screen => library::view(screen, feeds),
         })
     }
 
@@ -221,6 +269,62 @@ impl Dialogs {
     ) -> Vec<Effect> {
         match msg {
             Msg::Close => self.dismiss(),
+            Msg::Shortcuts => self.enqueue(Screen::Shortcuts),
+            Msg::Firefox|Msg::FirefoxChecked(..)|Msg::InstallFirefox|Msg::CopyFirefoxUrl=>return self.firefox(msg),
+            Msg::ClearHistory => self.enqueue(Screen::Confirm {
+                title:"Clear reading history?",label:"Clear History",
+                detail:"This removes your recent visits and last session on this device. Articles, bookmarks and reading positions are kept.".into(),
+                command:Storage::ClearHistory,
+            }),
+            Msg::Favorite(v) => {
+                if let Some(Screen::Feed(f)) = &mut self.screen {
+                    f.favorite = v
+                }
+            }
+            Msg::Notify(v) => {
+                if let Some(Screen::Feed(f)) = &mut self.screen {
+                    f.notify = v
+                }
+            }
+            Msg::RemoveAll(id) => {
+                if matches!(&self.screen,Some(Screen::Confirm{command:Storage::Archive(selected),..}) if selected==&id)
+                {
+                    self.dismiss();
+                    return vec![Effect::Storage(Storage::RemoveFeed(id))];
+                }
+            }
+            Msg::Options | Msg::Snapshot(_) => {}
+            Msg::BackupFile => {
+                self.dismiss();
+                return vec![Effect::Task(Task::perform(
+                    options::choose(),
+                    std::convert::identity,
+                ))];
+            }
+            Msg::Retry(id) => {
+                if matches!(self.screen, Some(Screen::Options(_)))
+                    && feeds
+                        .iter()
+                        .any(|f| f.stable_id == id && f.consecutive_failures > 0)
+                {
+                    return vec![Effect::Network(Network::RefreshFeed(id))];
+                }
+            }
+            Msg::OfflineImages(_)
+            | Msg::Retries(_)
+            | Msg::Alerts(_)
+            | Msg::Terms(_)
+            | Msg::Previews(_) => {
+                if let Some(Screen::Options(o)) = &mut self.screen {
+                    o.change(msg)
+                }
+            }
+            Msg::Submit if matches!(self.screen, Some(Screen::Options(_))) => {
+                if let Some(Screen::Options(o)) = self.screen.take() {
+                    self.dismiss();
+                    return vec![Effect::Options(o)];
+                }
+            }
             Msg::Rule(rule) => return self.rule(rule),
             Msg::Submit if matches!(self.screen, Some(Screen::Filters(_))) => {
                 return self.rule(Rule::Apply);
@@ -308,3 +412,73 @@ impl Dialogs {
 
 #[cfg(test)]
 mod tests;
+
+fn shortcuts() -> Element<'static, Msg> {
+    let mut body = w::Column::new().spacing(10).width(Fill);
+    for (title, entries) in [
+        (
+            "Reading",
+            &[
+                ("J  /  K", "Next or previous story"),
+                ("←  /  →", "Turn pages"),
+                ("Ctrl + F", "Find in article"),
+                ("F3  /  Shift + F3", "Next or previous match"),
+                ("C", "Contents"),
+                ("F", "Full article or feed text"),
+                ("F10  /  F11", "Focus or Book View"),
+                ("Ctrl +  + / − / 0", "Larger, smaller or reset"),
+                ("Esc", "Close or go back"),
+            ][..],
+        ),
+        (
+            "Library",
+            &[
+                ("/", "Search all articles"),
+                ("S  /  M  /  L", "Star, toggle read or save for later"),
+                ("V", "Switch layout"),
+                ("Ctrl + 1 / 2 / 3", "Unread, Library or Starred"),
+                ("Ctrl + 4 / 5 / 6", "Continue Reading, Today or Read Later"),
+                ("Ctrl + 7 / 8", "Morning Edition or History"),
+                ("Ctrl + Shift + F", "Filters and smart folders"),
+                ("R", "Refresh feeds"),
+            ][..],
+        ),
+        (
+            "Image viewer",
+            &[
+                ("Ctrl + S", "Save image"),
+                ("Ctrl +  + / − / 0", "Zoom in, out or reset"),
+                ("Arrow keys", "Pan the enlarged image"),
+            ][..],
+        ),
+        (
+            "FeedLizard",
+            &[
+                ("Ctrl + N / D", "Add or discover feeds"),
+                ("Ctrl + O", "Import OPML"),
+                ("Ctrl + ,", "Preferences"),
+                ("?  /  F1", "Keyboard shortcuts"),
+            ][..],
+        ),
+    ] {
+        body = body.push(text::heading(title).class(cosmic::theme::Text::Accent));
+        for &(keys, description) in entries {
+            body = body.push(
+                w::Row::new()
+                    .align_y(Alignment::Center)
+                    .spacing(12)
+                    .push(w::container(text::caption_heading(keys)).width(136))
+                    .push(text::body(description).width(Fill)),
+            );
+        }
+    }
+    sheet(
+        "Keyboard shortcuts",
+        w::container(body)
+            .width(Fill)
+            .id(w::Id::new("keyboard-guide")),
+        580.,
+    )
+    .secondary_action(close())
+    .into()
+}

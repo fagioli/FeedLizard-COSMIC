@@ -32,6 +32,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.1.0-beta.2" date="2026-12-19" type="development">
+      <description>
+        <p>Start with Morning Edition, search inside articles, jump to a heading and save photos. FeedLizard remembers your last reading session.</p>
+        <p>Find feeds with an optional Firefox extension and review each address before subscribing. The COSMIC panel applet can now open Read Later.</p>
+        <p>Back up your library before upgrading. FeedLizard 1.0 and 1.1 Beta 1 cannot open a library upgraded by this beta.</p>
+      </description>
+    </release>
     <release version="1.1.0-beta.1" date="2026-12-18" type="development">
       <description>
         <p>Browse articles in Magazine view, save searches as smart folders and see today’s stories in one place.</p>

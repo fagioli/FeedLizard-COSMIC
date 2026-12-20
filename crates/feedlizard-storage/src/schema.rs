@@ -2,7 +2,7 @@ use crate::error::StorageError;
 use rusqlite::Connection;
 use std::time::Duration;
 
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 11;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE folders (
@@ -175,6 +175,48 @@ CREATE TABLE smart_folders (
 );
 "#;
 
+const MIGRATION_9: &str = r#"
+ALTER TABLE feeds ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE feeds ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE feeds ADD COLUMN notify INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE read_later ADD COLUMN retry_after INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE read_later ADD COLUMN failed_attempts INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE reader_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+ALTER TABLE articles ADD COLUMN read_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE articles ADD COLUMN star_ms INTEGER NOT NULL DEFAULT 0;
+UPDATE articles SET read_ms=CASE WHEN is_read THEN modified_at*1000 ELSE 0 END,
+    star_ms=CASE WHEN is_starred THEN modified_at*1000 ELSE 0 END WHERE is_read OR is_starred;
+ALTER TABLE reading_positions ADD COLUMN position_ms INTEGER NOT NULL DEFAULT 1;
+CREATE TRIGGER stamp_read AFTER UPDATE OF is_read ON articles
+ WHEN OLD.is_read!=NEW.is_read AND OLD.read_ms=NEW.read_ms BEGIN
+ UPDATE articles SET read_ms=max(OLD.read_ms+1,CAST(unixepoch('subsec')*1000 AS INTEGER)) WHERE rowid=NEW.rowid;
+END;
+CREATE TRIGGER stamp_star AFTER UPDATE OF is_starred ON articles
+ WHEN OLD.is_starred!=NEW.is_starred AND OLD.star_ms=NEW.star_ms BEGIN
+ UPDATE articles SET star_ms=max(OLD.star_ms+1,CAST(unixepoch('subsec')*1000 AS INTEGER)) WHERE rowid=NEW.rowid;
+END;
+"#;
+
+// A flattened preview cannot tell us where the publisher put paragraph breaks.
+// Request one fresh copy on normal refresh, only for affected subscriptions.
+const MIGRATION_10: &str = r#"
+ALTER TABLE articles ADD COLUMN formatted_summary TEXT;
+UPDATE feeds SET etag=NULL, last_modified=NULL
+WHERE archived=0 AND format IN ('rss','atom')
+  AND (etag IS NOT NULL OR last_modified IS NOT NULL)
+  AND EXISTS (
+    SELECT 1 FROM articles WHERE feed_stable_id=feeds.stable_id
+      AND content IS NULL AND summary IS NOT NULL
+  );
+"#;
+
+const MIGRATION_11: &str = r#"
+CREATE TABLE reading_history (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    article_id TEXT NOT NULL UNIQUE REFERENCES articles(stable_id) ON DELETE CASCADE
+);
+"#;
+
 pub(crate) fn configure(connection: &Connection) -> Result<(), StorageError> {
     connection
         .busy_timeout(Duration::from_secs(5))
@@ -213,6 +255,10 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<(), StorageError> {
     if version > SCHEMA_VERSION {
         return Err(StorageError::UnsupportedSchema(version));
     }
+    if version == SCHEMA_VERSION {
+        return Ok(());
+    }
+    let mut batch = String::new();
     for (target, sql) in [
         (1, MIGRATION_1),
         (2, MIGRATION_2),
@@ -222,12 +268,18 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<(), StorageError> {
         (6, MIGRATION_6),
         (7, MIGRATION_7),
         (8, MIGRATION_8),
+        (9, MIGRATION_9),
+        (10, MIGRATION_10),
+        (11, MIGRATION_11),
     ] {
         if version < target {
-            apply_migration(connection, target, sql)?;
+            batch.push_str(sql);
+            batch.push_str(";\n");
         }
     }
-    Ok(())
+    // Commit the entire upgrade together. Concurrent openers must never
+    // back up a half-migrated database.
+    apply_migration(connection, SCHEMA_VERSION, &batch)
 }
 
 fn apply_migration(
@@ -245,6 +297,16 @@ fn apply_migration(
     if current >= version {
         return Ok(());
     }
+    if current > 0
+        && version == SCHEMA_VERSION
+        && let Some(path) = transaction.path().filter(|s| !s.is_empty())
+    {
+        super::backup::before_upgrade(std::path::Path::new(path), current).map_err(|e| {
+            StorageError::Migration(format!(
+                "Could not save the pre-upgrade copy. Your library has not been upgraded. {e}"
+            ))
+        })?;
+    }
     transaction
         .execute_batch(sql)
         .map_err(|error| StorageError::Migration(error.to_string()))?;
@@ -259,6 +321,45 @@ fn apply_migration(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_upgrade_preserves_one_verified_old_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite3");
+        let mut c = Connection::open(&path).unwrap();
+        configure(&c).unwrap();
+        apply_migration(&mut c, 1, MIGRATION_1).unwrap();
+        c.execute_batch("CREATE TABLE sentinel(value TEXT); INSERT INTO sentinel VALUES('saved');")
+            .unwrap();
+        std::thread::scope(|threads| {
+            for _ in 0..3 {
+                threads.spawn(|| {
+                    crate::Library::open(&path).unwrap();
+                });
+            }
+        });
+        let copies: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|f| f.file_name().to_string_lossy().contains("pre-v1-"))
+            .collect();
+        assert_eq!(copies.len(), 1);
+        let copy = Connection::open_with_flags(
+            copies[0].path(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        assert_eq!(
+            copy.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            copy.query_row("SELECT value FROM sentinel", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "saved"
+        );
+    }
 
     #[test]
     fn failed_migration_rolls_back_ddl_and_version() {
@@ -425,6 +526,53 @@ mod tests {
         library.delete_folder(42).unwrap();
         assert_eq!(library.create_folder("World", None, 2).unwrap().id, 43);
         library.integrity_check().unwrap();
+    }
+
+    #[test]
+    fn refreshes_flattened_descriptions_once_without_invalidating_full_stories() {
+        let mut c = Connection::open_in_memory().unwrap();
+        configure(&c).unwrap();
+        for (version, sql) in [
+            (1, MIGRATION_1),
+            (2, MIGRATION_2),
+            (3, MIGRATION_3),
+            (4, MIGRATION_4),
+            (5, MIGRATION_5),
+            (6, MIGRATION_6),
+            (7, MIGRATION_7),
+            (8, MIGRATION_8),
+            (9, MIGRATION_9),
+        ] {
+            apply_migration(&mut c, version, sql).unwrap();
+        }
+        c.execute_batch("
+            INSERT INTO feeds(stable_id,normalized_url,fetch_url,display_name,publisher_name,format,etag,last_modified,created_at,modified_at)
+            VALUES ('plain','https://one.example','https://one.example','One','One','rss','a','d',1,1),
+                   ('full','https://two.example','https://two.example','Two','Two','atom','b','e',1,1);
+            INSERT INTO articles(stable_id,feed_stable_id,title,summary,content,inserted_at,retention_at,modified_at)
+            VALUES ('one','plain','One','Preview',NULL,1,1,1),
+                   ('two','full','Two','Preview','<p>Full</p>',1,1,1);
+        ").unwrap();
+        migrate(&mut c).unwrap();
+        let cached = |c: &Connection, id: &str| {
+            c.query_row(
+                "SELECT etag,last_modified FROM feeds WHERE stable_id=?1",
+                [id],
+                |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                    ))
+                },
+            )
+            .unwrap()
+        };
+        assert_eq!(cached(&c, "plain"), (None, None));
+        assert_eq!(cached(&c, "full"), (Some("b".into()), Some("e".into())));
+        c.execute("UPDATE feeds SET etag='new' WHERE stable_id='plain'", [])
+            .unwrap();
+        migrate(&mut c).unwrap();
+        assert_eq!(cached(&c, "plain"), (Some("new".into()), None));
     }
 
     #[test]

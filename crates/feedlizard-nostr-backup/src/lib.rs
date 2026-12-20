@@ -10,6 +10,8 @@ use std::{
 };
 use thiserror::Error;
 
+mod reading;
+pub use reading::create_reading_event;
 pub const EVENT_KIND: u16 = 78;
 pub const EVENT_IDENTIFIER: &str = "feedlizard-subscriptions-v1";
 pub const DEFAULT_VISIBLE_SNAPSHOTS: usize = 5;
@@ -137,6 +139,14 @@ pub fn create_backup_event(nsec: &str, opml: &str, created_at: i64) -> Result<Ev
         ));
     }
     let plaintext = encode_envelope(opml, created_at)?;
+    seal(&keys, plaintext, created_at, EVENT_IDENTIFIER)
+}
+fn seal(
+    keys: &Keys,
+    plaintext: String,
+    created_at: i64,
+    identifier: &str,
+) -> Result<Event, BackupError> {
     let encrypted = nip44::encrypt(
         keys.secret_key(),
         &keys.public_key(),
@@ -145,9 +155,9 @@ pub fn create_backup_event(nsec: &str, opml: &str, created_at: i64) -> Result<Ev
     )
     .map_err(|error| BackupError::Nostr(error.to_string()))?;
     EventBuilder::new(Kind::from_u16(EVENT_KIND), encrypted)
-        .tag(Tag::identifier(EVENT_IDENTIFIER))
+        .tag(Tag::identifier(identifier.to_owned()))
         .custom_created_at(Timestamp::from_secs(created_at as u64))
-        .finalize(&keys)
+        .finalize(keys)
         .map_err(|error| BackupError::Nostr(error.to_string()))
 }
 
@@ -158,6 +168,9 @@ pub fn decrypt_backup_event(nsec: &str, event: &Event) -> Result<BackupPreview, 
 }
 
 fn verify_backup_event(keys: &Keys, event: &Event) -> Result<(), BackupError> {
+    verify_event(keys, event, EVENT_IDENTIFIER)
+}
+fn verify_event(keys: &Keys, event: &Event, identifier: &str) -> Result<(), BackupError> {
     if event.content.len() > MAX_EVENT_CONTENT_BYTES {
         return Err(BackupError::SizeLimit);
     }
@@ -174,11 +187,11 @@ fn verify_backup_event(keys: &Keys, event: &Event) -> Result<(), BackupError> {
         || !event.tags.iter().any(|tag| {
             tag.as_slice().len() == 2
                 && tag.as_slice().first().map(|value| value.as_str()) == Some("d")
-                && tag.as_slice().get(1).map(|value| value.as_str()) == Some(EVENT_IDENTIFIER)
+                && tag.as_slice().get(1).map(|value| value.as_str()) == Some(identifier)
         })
     {
         return Err(BackupError::InvalidBackup(
-            "event is not a FeedLizard subscription backup".into(),
+            "unexpected FeedLizard event".into(),
         ));
     }
     Ok(())
@@ -383,12 +396,16 @@ impl RelayClient {
         })
     }
 
-    pub async fn fetch_history(&self, nsec: &str) -> Result<Vec<BackupSnapshot>, BackupError> {
+    async fn fetch_events(
+        &self,
+        nsec: &str,
+        identifier: &str,
+    ) -> Result<(Vec<RelayEvent>, bool), BackupError> {
         let keys = parse_keys(nsec)?;
         let filter = Filter::new()
             .author(keys.public_key())
             .kind(Kind::from_u16(EVENT_KIND))
-            .identifier(EVENT_IDENTIFIER)
+            .identifier(identifier.to_owned())
             .limit(MAX_HISTORY_CANDIDATES);
         let client = self.connected().await?;
         let results = join_all(client.relays().await.into_iter().map(|(url, relay)| {
@@ -413,6 +430,7 @@ impl RelayClient {
         }))
         .await;
         client.disconnect().await;
+        let results_unavailable = results.iter().all(Option::is_none);
         let incomplete = results.is_empty() || results.iter().any(Option::is_none);
         let relay_events = results.into_iter().flatten().flat_map(|(relay, events)| {
             events.into_iter().map(move |event| RelayEvent {
@@ -420,6 +438,14 @@ impl RelayClient {
                 event,
             })
         });
+        if results_unavailable {
+            return Err(BackupError::IncompleteSearch);
+        }
+        Ok((relay_events.collect(), incomplete))
+    }
+
+    pub async fn fetch_history(&self, nsec: &str) -> Result<Vec<BackupSnapshot>, BackupError> {
+        let (relay_events, incomplete) = self.fetch_events(nsec, EVENT_IDENTIFIER).await?;
         match validated_history(nsec, relay_events) {
             // A valid result from one relay is enough. An incomplete search
             // with no matches cannot establish that the user has no backups.

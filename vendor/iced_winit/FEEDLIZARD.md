@@ -22,3 +22,20 @@ Once upstream covers these cases, remove this directory, the Cargo patch and
 workspace exclusion, and the Flatpak workflow path filter. Refresh the lockfile
 and Flatpak sources, rebuild, then repeat `scripts/test-wayland-quit.sh` on
 COSMIC. Also test quitting by keyboard and closing the main window.
+
+## Accessibility in the development build
+
+The locked runtime creates a window node when a screen reader starts.
+The local patch keeps its ID stable, routes window events to the adapter,
+and sends widget updates on redraw while accessibility is enabled. The
+document operation supplements the native tree for lazy story rows and
+scrolling article paragraphs. It skips editable text. The photo viewer
+uses the `photo-viewer` container and `photo-control:` IDs to replace hidden
+article text with the five labeled viewer controls while viewing an image. Test this code with
+AT-SPI enabled and disabled after any update to libcosmic.
+
+The current button implementation ignores the action target on an
+accessibility click. We omit this action and support focus with keyboard
+activation to avoid invoking the wrong button. Recheck targeted click
+delivery before removing this guard. Some controls, dialogs and paginated
+text still need upstream accessibility support.

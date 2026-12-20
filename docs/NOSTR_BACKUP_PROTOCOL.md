@@ -126,3 +126,27 @@ publication times and frequency, approximate ciphertext sizes, IP addresses
 and connection timing. They may retain, replay, omit or delete events.
 Removing a local key does not delete remote events. Keep an independent
 copy of any subscription list you need to recover.
+
+## Optional reading state exchange
+
+The separate **Sync Reading Now** command uses kind 78 with the sole tag
+`["d","feedlizard-reading-v1"]`. The same author signs and encrypts to self
+with NIP-44 v2. Subscription restore ignores this stream. Relays can tell
+the streams apart. Deleting a local key cannot recall published events.
+
+The plaintext is a UTF-8 JSON array of 1–160 entries, capped at 60 KiB.
+See the [test vector](../fixtures/compatibility/reading-v1.json). Each entry
+has an article ID from the v1 identity algorithm, booleans `read`, `star` and
+`full`, a relative `progress` between 0 and 1, and Unix millisecond clocks
+`read_at`, `star_at` and `position_at`. Zero clocks mean untouched fields.
+The `full` flag selects publisher text or the feed article. Page numbers and
+local paragraph anchors are device-specific.
+
+Check the signature, author, kind, tag, lengths, timestamp and field ranges
+before applying changes. Reject events or clocks over five minutes ahead.
+Deduplicate by verified event ID. Read up to 100 recent valid events.
+For each matching local article, merge fields independently by newest clock.
+True wins boolean ties. Greater progress, then full text, breaks position ties.
+Only publish the most recent 160 locally available states. Another device
+can repeat the exchange to pick up changes. Delivery and retention depend on
+relay availability. This does not provide a complete archive or live sync.

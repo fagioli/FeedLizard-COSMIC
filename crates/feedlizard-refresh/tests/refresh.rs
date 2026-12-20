@@ -611,3 +611,46 @@ fn bleepingcomputer_identity_is_unchanged() {
         "feed:v1:c550f13a25b17b26fcdce9c39c9490ac5d66953e75b94abbea0413637e3ac4ff"
     );
 }
+
+#[tokio::test]
+async fn adding_an_existing_feed_skips_the_fetch_and_archived_feeds_can_return() {
+    use feedlizard_refresh::AddFeedResult;
+    let requests = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&requests);
+    let base = server(
+        move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+            response(200, "application/rss+xml", rss("Example", 2))
+        },
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicUsize::new(0)),
+    )
+    .await;
+    let (_dir, mut library) = library();
+    let service = coordinator(1, 1);
+    let token = CancellationToken::default();
+    let url = format!("{base}/feed");
+    let id = feed_id(&url);
+    let add = service.add_url(&mut library, &url, &token).await.unwrap();
+    assert!(matches!(add, AddFeedResult::Added { .. }));
+    let again = service
+        .add_url(&mut library, &format!("{url}/#top"), &token)
+        .await
+        .unwrap();
+    assert!(matches!(again, AddFeedResult::AlreadySubscribed {feed_id} if feed_id == id));
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    let starred = library
+        .article_page(feedlizard_storage::ArticleScope::Library, 1, None)
+        .unwrap()
+        .items[0]
+        .stable_id
+        .clone();
+    library.set_article_starred(&starred, true, 100).unwrap();
+    library.unsubscribe_preserving_saved(&id).unwrap();
+    assert!(library.list_feeds().unwrap().is_empty());
+    let restored = service.add_url(&mut library, &url, &token).await.unwrap();
+    assert!(matches!(restored, AddFeedResult::Added { .. }));
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    assert_eq!(library.list_feeds().unwrap().len(), 1);
+    assert_eq!(library.stats().unwrap().starred, 1);
+}

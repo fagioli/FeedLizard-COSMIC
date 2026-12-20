@@ -64,6 +64,12 @@ pub enum PageStyle {
     Quote,
     Code,
     ListItem,
+    /// A simple data row. The cell separator is a tab, which normal HTML
+    /// text cannot contain after whitespace normalization.
+    TableRow {
+        header: bool,
+        shaded: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,12 +139,31 @@ pub fn paginate(
     image_height: u32,
     measure: impl Fn(&str, PageStyle) -> u32,
 ) -> Vec<Page> {
+    paginate_with_images(
+        document,
+        page_height,
+        block_gap,
+        |_, _| image_height,
+        measure,
+    )
+}
+
+/// Keep image chunks in the text coordinate system, even when an offline
+/// reader uses a small caption or skips the picture entirely.
+pub fn paginate_with_images(
+    document: &Document,
+    page_height: u32,
+    block_gap: u32,
+    image_size: impl Fn(&str, &str) -> u32,
+    measure: impl Fn(&str, PageStyle) -> u32,
+) -> Vec<Page> {
     let page_height = page_height.max(1);
     let mut pages = Vec::new();
     let mut chunks = Vec::new();
     let mut remaining = page_height;
     for (index, block) in document.blocks.iter().enumerate() {
         if let Block::Image { url, alt } = block {
+            let image_height = image_size(url, alt);
             if !chunks.is_empty() && image_height > remaining {
                 pages.push(Page {
                     chunks: std::mem::take(&mut chunks),
@@ -149,13 +174,47 @@ pub fn paginate(
                 url: url.clone(),
                 alt: alt.clone(),
             });
-            remaining = remaining
-                .saturating_sub(image_height)
-                .saturating_sub(block_gap);
+            if image_height != 0 {
+                remaining = remaining
+                    .saturating_sub(image_height)
+                    .saturating_sub(block_gap);
+            }
             continue;
         }
 
         let (style, text, links) = block.as_text().expect("images are handled separately");
+        if let PageStyle::TableRow { header, .. } = style {
+            // Keep cells together and, where possible, start a table with
+            // both its heading and first row visible. Oversize rows use the
+            // same scroll fallback as oversize figures in a tiny window.
+            let height = measure(text, style);
+            let next = document
+                .blocks
+                .get(index + 1)
+                .and_then(Block::as_text)
+                .filter(|(style, _, _)| matches!(style, PageStyle::TableRow { header: false, .. }));
+            let needed = if header && let Some((s, t, _)) = next {
+                height.saturating_add(measure(t, s))
+            } else {
+                height
+            };
+            if !chunks.is_empty() && needed > remaining {
+                pages.push(Page {
+                    chunks: std::mem::take(&mut chunks),
+                });
+                remaining = page_height;
+            }
+            chunks.push(PageChunk::Text {
+                style,
+                text: text.to_owned(),
+                links: links.to_vec(),
+            });
+            remaining = remaining.saturating_sub(height);
+            if next.is_none() {
+                remaining = remaining.saturating_sub(block_gap);
+            }
+            continue;
+        }
         let mut start = 0;
         while start < text.len() {
             let tail = &text[start..];
@@ -200,7 +259,10 @@ pub fn paginate(
                                 let first = text.split_whitespace().next().unwrap_or_default();
                                 measure(&first[..first.floor_char_boundary(32)], style)
                             }
-                            None => image_height,
+                            None => match next {
+                                Block::Image { url, alt } => image_size(url, alt),
+                                _ => 0,
+                            },
                         };
                         height.saturating_add(block_gap).saturating_add(first_line) > remaining
                     });
@@ -267,7 +329,7 @@ fn fitting_prefix(
     low
 }
 
-fn clipped_links(text: &str, links: &[Link], start: usize, end: usize) -> Vec<Link> {
+pub fn clipped_links(text: &str, links: &[Link], start: usize, end: usize) -> Vec<Link> {
     let first = links.partition_point(|link| link.start.saturating_add(link.text.len()) <= start);
     links[first..]
         .iter()
@@ -314,6 +376,28 @@ pub fn parse_feed_html(input: &str, base_url: Option<&str>) -> Result<Document, 
         .map_err(|_| ReaderError::InvalidBaseUrl)?;
     let html = Html::parse_fragment(input);
     let mut blocks = Vec::new();
+    // A text-only feed has no block tags. Respect blank lines without
+    // treating ordinary hard-wrapped prose or HTML indentation as paragraphs.
+    if !input.contains('<') && input.contains(['\r', '\n']) {
+        let mut inline = InlineText::default();
+        for text in html
+            .tree
+            .root()
+            .descendants()
+            .filter_map(|n| n.value().as_text())
+        {
+            for line in text.lines() {
+                if line.trim().is_empty() {
+                    inline.flush(PageStyle::Body, &mut blocks)?;
+                } else {
+                    inline.append(line, PageStyle::Body);
+                    inline.pending_space = true;
+                }
+            }
+        }
+        inline.flush(PageStyle::Body, &mut blocks)?;
+        return Ok(Document { blocks });
+    }
     for child in html.tree.root().children() {
         collect_blocks(child, base.as_ref(), &mut blocks)?;
     }
@@ -460,6 +544,7 @@ fn collect_blocks(
     let mut inline = InlineText::default();
     let mut styles = vec![PageStyle::Body];
     let mut lists = Vec::new();
+    let mut table = None;
 
     for (child, opening) in visible_edges(node) {
         let style = *styles.last().expect("base style");
@@ -481,8 +566,8 @@ fn collect_blocks(
             "pre" => Some(PageStyle::Code),
             "li" => Some(PageStyle::ListItem),
             "p" | "article" | "main" | "section" | "div" | "body" | "html" | "figure"
-            | "figcaption" | "header" | "table" | "tr" | "td" | "th" | "hr" | "ol" | "ul"
-            | "dt" | "dd" => None,
+            | "figcaption" | "header" | "table" | "tr" | "td" | "th" | "caption" | "hr" | "ol"
+            | "ul" | "dt" | "dd" => None,
             "a" => {
                 if opening {
                     inline.anchor = element
@@ -497,7 +582,17 @@ fn collect_blocks(
             }
             "br" => {
                 if opening {
-                    inline.text.push('\n');
+                    // Publishers often separate paragraphs with <br><br>.
+                    // Use real blocks so Scroll and Pages share the same gaps,
+                    // link offsets and break opportunities. Keep single line
+                    // breaks inside a paragraph and preformatted code intact.
+                    if style == PageStyle::Code {
+                        inline.text.push('\n');
+                    } else if inline.text.ends_with('\n') {
+                        inline.flush(style, blocks)?;
+                    } else if !inline.text.is_empty() {
+                        inline.text.push('\n');
+                    }
                     inline.pending_space = false;
                 }
                 continue;
@@ -510,11 +605,7 @@ fn collect_blocks(
                         .find_map(|src| safe_url(src, base))
                 {
                     inline.flush(style, blocks)?;
-                    let alt = element
-                        .attr("alt")
-                        .unwrap_or("Article image")
-                        .trim()
-                        .to_owned();
+                    let alt = element.attr("alt").unwrap_or_default().trim().to_owned();
                     push_block(blocks, Block::Image { url, alt })?;
                 }
                 continue;
@@ -522,6 +613,15 @@ fn collect_blocks(
             _ => continue,
         };
         inline.flush(style, blocks)?;
+        if name == "table" && opening && table.is_none() {
+            table = Some(Table::default());
+        }
+        if let Some(t) = &mut table {
+            t.record(element, opening, blocks);
+            if name == "table" && !opening && t.depth == 0 {
+                table.take().unwrap().finish(blocks);
+            }
+        }
         if let Some(style) = nested_style {
             if opening {
                 styles.push(style);
@@ -558,6 +658,130 @@ fn collect_blocks(
         }
     }
     inline.flush(PageStyle::Body, blocks)
+}
+
+// Many newsletters use tables for layout. Keep the ordinary document
+// intact until every row has proved to be a rectangular set of text cells.
+#[derive(Default)]
+struct Table {
+    depth: usize,
+    unsupported: bool,
+    start: Option<usize>,
+    rows: usize,
+    columns: usize,
+    cells: usize,
+    header: bool,
+    next: usize,
+    filled: Vec<bool>,
+    used: [bool; 6],
+}
+
+impl Table {
+    fn record(&mut self, element: &scraper::node::Element, opening: bool, blocks: &[Block]) {
+        let name = element.name();
+        if name == "table" {
+            if opening {
+                self.depth += 1;
+                self.unsupported |= self.depth > 1 || element.attr("role") == Some("presentation");
+            } else {
+                self.depth = self.depth.saturating_sub(1);
+            }
+        }
+        if self.unsupported {
+            return;
+        }
+        match (name, opening) {
+            ("tr", true) => {
+                if self.start.is_none() {
+                    self.start = Some(blocks.len());
+                    self.next = blocks.len();
+                }
+                self.cells = 0;
+            }
+            ("tr", false) => {
+                if self.rows == 0 {
+                    self.columns = self.cells;
+                }
+                self.unsupported =
+                    self.columns < 2 || self.cells != self.columns || self.rows >= MAX_BLOCKS;
+                self.rows += 1;
+            }
+            ("th" | "td", true) => {
+                self.header |= self.rows == 0 && name == "th";
+                self.unsupported = element.attr("colspan").is_some()
+                    || element.attr("rowspan").is_some()
+                    || self.start.is_none()
+                    || self.cells >= self.used.len()
+                    || self.next != blocks.len();
+                self.cells += 1;
+            }
+            ("th" | "td", false) => {
+                let filled = self.next < blocks.len();
+                if filled {
+                    self.unsupported = self.next + 1 != blocks.len()
+                        || !matches!(blocks.last(), Some(Block::Paragraph { text, .. }) if text.len() <= 512 && !text.contains(['\n', '\t']));
+                    self.used[self.cells - 1] = true;
+                    self.next = blocks.len();
+                }
+                self.filled.push(filled);
+            }
+            _ => {}
+        }
+    }
+
+    fn finish(self, blocks: &mut Vec<Block>) {
+        let Some(start) = self.start else { return };
+        if self.unsupported
+            || self.rows < 2
+            || self.next != blocks.len()
+            || self.filled.len() != self.rows * self.columns
+            || self.used.iter().filter(|&&used| used).count() < 2
+        {
+            return;
+        }
+        let mut cells = blocks.split_off(start).into_iter();
+        for (row, columns) in self.filled.chunks(self.columns).enumerate() {
+            if !columns.contains(&true) {
+                continue;
+            }
+            let mut text = String::new();
+            let mut links = Vec::new();
+            for (column, &filled) in columns.iter().enumerate() {
+                // Suppress decorative columns (CSS bar charts, spacers)
+                // but keep real missing values in their original column.
+                if !self.used[column] {
+                    continue;
+                }
+                if !text.is_empty() {
+                    text.push('\t');
+                }
+                if !filled {
+                    text.push('—');
+                    continue;
+                }
+                let Some(Block::Paragraph {
+                    text: value,
+                    links: cell_links,
+                }) = cells.next()
+                else {
+                    unreachable!("validated table cell")
+                };
+                for mut link in cell_links {
+                    link.start += text.len();
+                    links.push(link);
+                }
+                text.push_str(&value);
+            }
+            blocks.push(Block::StyledText {
+                style: PageStyle::TableRow {
+                    header: self.header && row == 0,
+                    shaded: row % 2 == 1,
+                },
+                text,
+                links,
+            });
+        }
+    }
 }
 
 #[derive(Default)]
@@ -625,6 +849,7 @@ impl InlineText {
         }
         let block = match style {
             PageStyle::Body => Block::Paragraph { text, links },
+            PageStyle::TableRow { .. } => Block::StyledText { style, text, links },
             _ if !links.is_empty() => Block::StyledText { style, text, links },
             PageStyle::Heading(level) => Block::Heading { level, text },
             PageStyle::Code => Block::Code(text),
@@ -693,6 +918,98 @@ mod tests {
                 links: vec![]
             }]
         );
+    }
+
+    #[test]
+    fn double_breaks_split_paragraphs_without_losing_links_or_code() {
+        let doc = parse_feed_html(
+            "<br><a href='/issue'>Résumé<br/>\n \n<br />continued</a>!<BR><BR><BR>Last<br>line.<pre>A<br><br>B</pre>",
+            Some("https://news.example"),
+        ).unwrap();
+        let [first, second, last, Block::Code(code)] = doc.blocks.as_slice() else {
+            panic!("unexpected blocks: {:?}", doc.blocks);
+        };
+        for (block, label) in [(first, "Résumé"), (second, "continued")] {
+            let (_, text, links) = block.as_text().unwrap();
+            assert_eq!(links.len(), 1);
+            assert_eq!(links[0].start, 0);
+            assert_eq!(links[0].text, label);
+            assert!(text.starts_with(label));
+            assert_eq!(links[0].url, "https://news.example/issue");
+        }
+        assert_eq!(last.as_text().unwrap().1, "Last\nline.");
+        assert_eq!(code, "A\n\nB");
+    }
+
+    #[test]
+    fn plain_text_blank_lines_are_paragraphs_but_soft_wraps_are_spaces() {
+        let doc = parse_feed_html("First &amp;\r\nsecond.\r\n \t\r\n\r\nThird.", None).unwrap();
+        let text: Vec<_> = doc.blocks.iter().map(|b| b.as_text().unwrap().1).collect();
+        assert_eq!(text, ["First & second.", "Third."]);
+        let html = parse_feed_html("<p>First\n\n<em>second</em></p>", None).unwrap();
+        assert_eq!(html.blocks.len(), 1);
+        assert_eq!(html.blocks[0].as_text().unwrap().1, "First second");
+    }
+
+    #[test]
+    fn table_rows_keep_missing_values_links_and_page_boundaries() {
+        let doc = parse_feed_html(
+            "<p>Intro</p><table><tr><th>Month</th><th>Count</th><th></th></tr>
+            <tr><td>Février</td><td><a href='/n'>42</a></td><td><div></div></td></tr>
+            <tr><td>March</td><td></td><td></td></tr></table><p>End</p>",
+            Some("https://example.org"),
+        )
+        .unwrap();
+        assert_eq!(doc.blocks.len(), 5);
+        let (heading, title, _) = doc.blocks[1].as_text().unwrap();
+        assert!(matches!(heading, PageStyle::TableRow { header: true, .. }));
+        assert_eq!(title, "Month\tCount");
+        let (_, second, links) = doc.blocks[2].as_text().unwrap();
+        assert_eq!(second, "Février\t42");
+        assert_eq!(links[0].start, "Février\t".len());
+        assert_eq!(
+            clipped_links(second, links, links[0].start, second.len())[0].start,
+            0
+        );
+        assert_eq!(doc.blocks[3].as_text().unwrap().1, "March\t—");
+        let pages = paginate(&doc, 21, 1, 10, |_, _| 10);
+        assert_eq!(
+            pages.iter().map(|p| p.chunks.len()).collect::<Vec<_>>(),
+            [1, 2, 2]
+        );
+        let narrow = paginate(&doc, 4, 1, 10, |value, style| {
+            if matches!(style, PageStyle::TableRow { .. }) {
+                40
+            } else {
+                value.len() as u32
+            }
+        });
+        assert!(narrow.iter().any(
+            |p| matches!(p.chunks.as_slice(), [PageChunk::Text {text, ..}] if text == "Février\t42")
+        ));
+    }
+
+    #[test]
+    fn irregular_tables_preserve_their_contents_without_rewriting_columns() {
+        for body in [
+            "<tr><td colspan='2'>A</td><td>B</td></tr>",
+            "<tr><td>A</td><td><p>B</p><p>C</p></td></tr>",
+            "<tr><td><table><tr><td>A</td><td>B</td></tr></table></td></tr>",
+            "<tr><td>A</td><td>B</td><td>C</td></tr>",
+        ] {
+            let doc = parse_feed_html(
+                &format!("<table><tr><th>One</th><th>Two</th></tr>{body}</table>"),
+                None,
+            )
+            .unwrap();
+            assert!(
+                doc.blocks
+                    .iter()
+                    .all(|block| matches!(block, Block::Paragraph { .. }))
+            );
+            assert_eq!(doc.blocks[2].as_text().unwrap().1, "A");
+            assert_eq!(doc.blocks[3].as_text().unwrap().1, "B");
+        }
     }
 
     #[test]
@@ -808,6 +1125,29 @@ mod tests {
                 lengths
             );
         }
+    }
+
+    #[test]
+    fn offline_images_keep_their_anchors_without_taking_space_from_text() {
+        let doc = parse_feed_html("<p>One</p><img src='https://example.org/one.png'><p>Two</p><img alt='Landscape' src='https://example.org/two.png'>", None).unwrap();
+        let offline = paginate_with_images(
+            &doc,
+            34,
+            2,
+            |_, alt| if alt.is_empty() { 0 } else { 10 },
+            |_, _| 10,
+        );
+        assert_eq!(offline.len(), 1);
+        assert_eq!(offline[0].chunks.len(), 4);
+        let online = paginate(&doc, 34, 2, 20, |_, _| 10);
+        assert_eq!(online.len(), 2);
+        assert_eq!(
+            online
+                .into_iter()
+                .flat_map(|p| p.chunks)
+                .collect::<Vec<_>>(),
+            offline[0].chunks
+        );
     }
 
     #[test]

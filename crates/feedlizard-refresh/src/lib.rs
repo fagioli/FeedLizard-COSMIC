@@ -76,6 +76,9 @@ pub struct RefreshAllResult {
 
 #[derive(Debug)]
 pub enum AddFeedResult {
+    AlreadySubscribed {
+        feed_id: String,
+    },
     Added {
         feed_id: String,
         ingest: IngestStats,
@@ -219,6 +222,14 @@ impl RefreshCoordinator {
         cancel: &CancellationToken,
     ) -> Result<AddFeedResult, RefreshError> {
         let url = normalize_user_entered_url(url)?;
+        // Check on the worker, not just in the dialog. Another queued request
+        // may have subscribed since the UI last loaded the library.
+        let feed_id = feedlizard_core::identity::feed_id(&url);
+        match library.feed(&feed_id) {
+            Ok(_) => return Ok(AddFeedResult::AlreadySubscribed { feed_id }),
+            Err(StorageError::NotFound(_)) => (),
+            Err(e) => return Err(e.into()),
+        }
         match self
             .client
             .fetch_feed(&url, &CacheValidators::default(), cancel)
@@ -235,7 +246,6 @@ impl RefreshCoordinator {
                     metadata.attempted_at,
                     Some(&metadata),
                 )?;
-                let feed_id = feedlizard_core::identity::feed_id(&url);
                 let cutoff = metadata.attempted_at.saturating_sub(RETENTION_SECONDS);
                 let expired = library.cleanup_feed_retention(&feed_id, cutoff)?;
                 ingest.inserted = ingest.inserted.saturating_sub(expired);

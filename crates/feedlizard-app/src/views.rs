@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+mod edition;
 mod magazine;
 use super::*;
 use cosmic::iced::{
@@ -8,6 +9,7 @@ use cosmic::iced::{
 };
 use cosmic::widget::{button, icon, menu, text};
 use cosmic::{font, theme};
+pub use edition::group_edition;
 use feedlizard_storage::ArticleListItem;
 use jiff::{Timestamp, tz::TimeZone};
 use std::collections::HashMap;
@@ -58,6 +60,22 @@ impl menu::Action for StoryAction<'_> {
     }
 }
 
+fn accessible_story(item: &ArticleListItem) -> String {
+    let mut labels = vec![
+        item.feed_name.clone(),
+        if item.is_unread { "Unread" } else { "Read" }.to_owned(),
+    ];
+    if item.is_starred {
+        labels.push("Starred".into())
+    }
+    if item.later.is_some() {
+        labels.push("Read Later".into())
+    }
+    if let Some(pos) = item.resume {
+        labels.push(format!("{} percent read", pos.percent))
+    }
+    labels.join(", ")
+}
 fn story_menu(item: &ArticleListItem) -> Vec<menu::Tree<Message>> {
     use menu::Item::{Button, Divider};
     let mut entries = vec![
@@ -134,7 +152,7 @@ impl FeedLizard {
     }
     pub fn toolbar(&self) -> Vec<Element<'_, Message>> {
         let mut actions = vec![];
-        if !self.library.feeds.is_empty() {
+        if !(self.library.feeds.is_empty() && self.library.stats.articles == 0) {
             if self.window_width >= 540. {
                 actions.push(action(
                     "folder-new-symbolic",
@@ -151,6 +169,13 @@ impl FeedLizard {
                 "list-add-symbolic",
                 "Add a feed  (Ctrl+N)",
                 Message::Dialog(Dialog::Add),
+            ));
+        }
+        if self.window_width >= 700. {
+            actions.push(action(
+                "input-keyboard-symbolic",
+                "Keyboard shortcuts  (?)",
+                Message::Dialog(Dialog::Shortcuts),
             ));
         }
         actions.push(action(
@@ -187,7 +212,7 @@ impl FeedLizard {
                     }
                     if scope == &Scope::Starred {
                         items.push(Button("Remove all stars…", None, NavAction::Unstar));
-                    } else if scope != &Scope::Continue {
+                    } else if !matches!(scope, Scope::Continue | Scope::History) {
                         items.push(Button("Mark all as read…", None, NavAction::Mark(scope)));
                     }
                     if let Scope::Feed(id) = scope {
@@ -220,16 +245,21 @@ impl FeedLizard {
                 .center(Fill)
                 .into();
         }
-        if self.library.feeds.is_empty() {
+        if self.library.feeds.is_empty() && self.library.stats.articles == 0 {
             return dialogs::welcome(size).map(Message::Dialog);
         }
-        let compact = self.prefs.magazine || size.width < 715.;
+        let compact = self.magazine() || size.width < 715.;
         // The responsive pane excludes the sidebar, unlike the window width.
         self.reading.compact.set(compact);
+        let next = self
+            .reading
+            .article
+            .as_ref()
+            .and_then(|article| self.library.up_next(&article.stable_id));
         if self.reading.book || compact && self.show_reader && self.reading.article.is_some() {
             return self
                 .reading
-                .view(compact, size, &self.media.article)
+                .view(compact, size, &self.media.article, next)
                 .map(Message::Read);
         }
         if compact {
@@ -242,6 +272,7 @@ impl FeedLizard {
                     false,
                     Size::new(size.width - width - 8., size.height),
                     &self.media.article,
+                    next,
                 )
                 .map(Message::Read)
         } else {
@@ -257,7 +288,7 @@ impl FeedLizard {
     fn stories(&self, size: Size) -> Element<'_, Message> {
         let width = size.width;
         let library = &self.library;
-        let magazine = self.prefs.magazine;
+        let magazine = self.magazine();
         let mut search = widget::search_input(
             if width < 365. {
                 "Search"
@@ -294,7 +325,13 @@ impl FeedLizard {
                 ));
             }
             if !library.items.is_empty() && library.scope != Scope::Continue {
-                controls = controls.push(if library.scope == Scope::Starred {
+                controls = controls.push(if library.scope == Scope::History {
+                    action(
+                        "edit-clear-all-symbolic",
+                        "Clear reading history",
+                        Message::Dialog(Dialog::ClearHistory),
+                    )
+                } else if library.scope == Scope::Starred {
                     action(
                         "non-starred-symbolic",
                         "Remove all stars",
@@ -340,7 +377,25 @@ impl FeedLizard {
         let mut list = widget::Column::new()
             .spacing(4)
             .push(widget::container(controls).padding([10, 9]));
-        let today = library.scope == Scope::Today && library.query.trim().is_empty();
+        if library.scope == Scope::Morning
+            && library.query.trim().is_empty()
+            && (!magazine || library.items.is_empty())
+        {
+            list = list.push(
+                widget::container(
+                    widget::Column::new()
+                        .spacing(3)
+                        .push(text::title3("Morning Edition"))
+                        .push(text::caption(format!(
+                            "{}   ·   Favorite feeds",
+                            library.day.strftime("%A, %B %-d")
+                        ))),
+                )
+                .padding([6, 14]),
+            );
+        }
+        let today = matches!(library.scope, Scope::Today | Scope::Morning)
+            && library.query.trim().is_empty();
         if let Scope::Filtered(entry) = &library.scope
             && library.query.trim().is_empty()
         {
@@ -416,7 +471,7 @@ impl FeedLizard {
                 ));
             list = list.push(widget::container(header).padding([6, 16]));
         }
-        if today && !(magazine && width >= 680.) {
+        if today && library.scope != Scope::Morning && !(magazine && width >= 680.) {
             list = list.push(
                 widget::container(text::title3(library.day.strftime("%A, %B %-d").to_string()))
                     .padding([4, 16]),
@@ -457,6 +512,8 @@ impl FeedLizard {
             } else {
                 list = list.push(
                     dialogs::empty(
+                        !library.feeds.is_empty()
+                            && library.feeds.iter().all(|f| f.consecutive_failures > 0),
                         &library.scope,
                         !library.query.is_empty(),
                         library.stats.articles > 0,
@@ -465,7 +522,9 @@ impl FeedLizard {
                 );
             }
         } else {
-            let mut rows = if magazine {
+            let mut rows = if magazine && library.scope == Scope::Morning && today {
+                self.edition_rows(size)
+            } else if magazine {
                 self.magazine_rows(size, today)
             } else {
                 let mut rows = widget::Column::new().width(Fill).spacing(4).padding([0, 6]);
@@ -481,7 +540,12 @@ impl FeedLizard {
             if library.more.is_some() {
                 rows = rows.push(
                     widget::container(
-                        button::standard("Load older articles").on_press(Message::More),
+                        button::standard(if library.query.trim().is_empty() {
+                            "Load older articles"
+                        } else {
+                            "More results"
+                        })
+                        .on_press(Message::More),
                     )
                     .padding(12)
                     .center_x(Fill),
@@ -520,7 +584,8 @@ impl FeedLizard {
             .and_then(|url| self.media.thumbnails.get(url));
         // Keep date formatting, title layout and the context menu alive when
         // another article updates or the reader reports a scroll position.
-        let today = self.library.scope == Scope::Today && self.library.query.trim().is_empty();
+        let today = matches!(self.library.scope, Scope::Today | Scope::Morning)
+            && self.library.query.trim().is_empty();
         let queue = self.library.scope == Scope::Later && self.library.query.trim().is_empty();
         let key = (
             &item.stable_id,
@@ -634,7 +699,7 @@ impl FeedLizard {
             .width(Fill)
             .push(meta)
             .push(
-                widget::text(item.title.clone())
+                widget::text(reading::headline(&item.title))
                     .size(if lead { 21. } else { 16. })
                     .font(if lead || item.is_unread || selected {
                         font::semibold()
@@ -663,6 +728,7 @@ impl FeedLizard {
         }
         let story = button::custom(content)
             .name(item.title.clone())
+            .description(accessible_story(item))
             .width(Fill)
             .padding([13, 14])
             .class(theme::Button::ListItem([10.; 4]))
@@ -680,6 +746,9 @@ pub enum Shortcut {
     Escape,
     Quit,
     Search,
+    Find,
+    FindStep(bool),
+    FindEnter(bool),
     Filters,
     Add,
     Discover,
@@ -701,6 +770,12 @@ pub enum Shortcut {
     Copy,
     Original,
     FullText,
+    Morning,
+    History,
+    Help,
+    SaveImage,
+    Contents,
+    FocusMode,
     Book,
     Zoom(i16),
     Previous,
@@ -718,6 +793,7 @@ pub fn key_event(
     }
     let iced::Event::Keyboard(keyboard::Event::KeyPressed {
         key,
+        physical_key,
         modifiers,
         repeat,
         ..
@@ -725,8 +801,31 @@ pub fn key_event(
     else {
         return None;
     };
-    if status == iced::event::Status::Captured && key != Key::Named(Named::Escape) {
-        return None;
+    // X11 keymaps can give F1 a different unmodified symbol. Respect
+    // keyboard remapping when a printable key is assigned to this position.
+    if !repeat
+        && modifiers.is_empty()
+        && physical_key == keyboard::key::Physical::Code(keyboard::key::Code::F1)
+        && !matches!(key, Key::Character(_))
+    {
+        return Some(Message::Shortcut(Shortcut::Help));
+    }
+    if status == iced::event::Status::Captured {
+        // COSMIC captures Enter in text fields, but on_submit doesn't pass
+        // modifiers through. Only the focused article field handles this.
+        if key == Key::Named(Named::Enter) && !repeat {
+            return Some(Message::Shortcut(Shortcut::FindEnter(!modifiers.shift())));
+        }
+        // Function keys never type text. Keep help available even when
+        // a focused toolkit control consumed F1, but leave typed ? alone.
+        if key != Key::Named(Named::F1)
+            && !matches!(
+                binding(key.as_ref(), modifiers),
+                Some(Shortcut::Escape | Shortcut::Find | Shortcut::FindStep(_))
+            )
+        {
+            return None;
+        }
     }
     let shortcut = binding(key.as_ref(), modifiers)?;
     if repeat
@@ -750,12 +849,20 @@ fn binding(key: Key<&str>, mods: Modifiers) -> Option<Shortcut> {
     if mods.alt() || mods.logo() {
         return None;
     }
+    if matches!(key, Key::Named(Named::F1))
+        || !mods.control()
+            && (key == Key::Character("?") || mods.shift() && key == Key::Character("/"))
+    {
+        return Some(Help);
+    }
     Some(if mods.control() {
         match key {
             Key::Character("q") => Quit,
+            Key::Character("s") => SaveImage,
             Key::Character("r") => Refresh,
             Key::Character("f" | "F") if mods.shift() => Filters,
-            Key::Character("f") => Search,
+            Key::Character("f") => Find,
+            Key::Character("g" | "G") => FindStep(!mods.shift()),
             Key::Character("n") => Add,
             Key::Character("d") => Discover,
             Key::Character("o") => Import,
@@ -766,6 +873,8 @@ fn binding(key: Key<&str>, mods: Modifiers) -> Option<Shortcut> {
             Key::Character("4") => Continue,
             Key::Character("5") => Today,
             Key::Character("6") => Later,
+            Key::Character("7") => Morning,
+            Key::Character("8") => History,
             Key::Character("c") if mods.shift() => Copy,
             Key::Character("=" | "+") => Zoom(5),
             Key::Character("-") => Zoom(-5),
@@ -776,6 +885,8 @@ fn binding(key: Key<&str>, mods: Modifiers) -> Option<Shortcut> {
         match key {
             Key::Named(Named::Tab) => Tab(mods.shift()),
             Key::Named(Named::Escape) => Escape,
+            Key::Named(Named::F3) => FindStep(!mods.shift()),
+            Key::Named(Named::F10) => FocusMode,
             Key::Named(Named::F11) => Book,
             Key::Named(Named::Enter) => Open,
             Key::Character(" ") if mods.shift() => Previous,
@@ -790,6 +901,7 @@ fn binding(key: Key<&str>, mods: Modifiers) -> Option<Shortcut> {
             Key::Character("l") => SaveLater,
             Key::Character("v") => Layout,
             Key::Character("f") => FullText,
+            Key::Character("c") => Contents,
             Key::Character("o") => Original,
             Key::Character("r") => Refresh,
             Key::Character("/") => Search,
@@ -806,13 +918,14 @@ fn targets_hidden_reader(message: &Message, compact: bool, reader_focused: bool)
 
 impl FeedLizard {
     pub fn focus_search(&mut self) -> Job {
-        if self.library.feeds.is_empty() {
+        if self.library.feeds.is_empty() && self.library.stats.articles == 0 {
             return Task::none();
         }
         if self.core.is_condensed() {
             self.core.nav_bar_set_toggled(false);
         }
         self.library.cancel_open();
+        self.reading.close_find();
         self.show_reader = false;
         self.search_focused = true;
         widget::text_input::focus(self.search_id.clone())
@@ -820,17 +933,49 @@ impl FeedLizard {
 
     pub fn shortcut(&mut self, key: Shortcut) -> Job {
         use Shortcut as S;
+        if self.reading.viewing_image() && !self.dialogs.is_open() {
+            if let S::Tab(back) = key
+                && let Some(id) = self.reading.photo_control(Some(back))
+            {
+                return widget::text_input::focus(id);
+            }
+            return match key {
+                S::Escape => self.read(Read::Back),
+                S::SaveImage => self.update(Message::Read(Read::SaveImage)),
+                S::Zoom(delta) => self.read(Read::Zoom(delta)),
+                S::Previous => self.read(Read::Previous),
+                S::Next => self.read(Read::Next),
+                S::Up => self.read(Read::Up),
+                S::Down => self.read(Read::Down),
+                S::Quit => self.update(Message::Quit),
+                _ => Task::none(),
+            };
+        }
         if let S::Tab(back) = key {
             let focus = if back {
                 iced::widget::operation::focus_previous()
             } else {
                 iced::widget::operation::focus_next()
             };
-            return if self.dialogs.is_open() {
+            return if self.dialogs.is_open() || self.reading.selected_section().is_some() {
                 focus.chain(reveal::dialog_focus())
             } else {
                 focus
             };
+        }
+        if self.dialogs.showing_shortcuts() {
+            let delta = match key {
+                S::Up => -58.,
+                S::Down => 58.,
+                S::Next => 200.,
+                S::Previous => -200.,
+                S::Escape | S::Help => return self.update(Message::Dialog(Dialog::Close)),
+                _ => return Task::none(),
+            };
+            return scrollable::scroll_by(
+                "dialog-scroll".into(),
+                scrollable::AbsoluteOffset { x: 0., y: delta },
+            );
         }
         if self.dialogs.is_open() {
             return if key == S::Escape {
@@ -842,6 +987,48 @@ impl FeedLizard {
         let navigation_only =
             self.core.is_condensed() && self.core.nav_bar_active() && self.nav_model().is_some();
         let reader_focused = self.reading.book || self.show_reader;
+        if let S::FindEnter(forward) = key {
+            return if self.reading.find_focused() && !navigation_only && !self.search_focused {
+                self.read(Read::FindStep(forward))
+            } else {
+                Task::none()
+            };
+        }
+        if self.reading.finding() && !navigation_only && !self.search_focused {
+            match key {
+                S::Escape => return self.read(Read::Back),
+                S::Find => return self.read(Read::Find),
+                S::FindStep(forward) => return self.read(Read::FindStep(forward)),
+                S::Up | S::Down if self.reading.find_focused() => {
+                    return self.read(Read::FindStep(key == S::Down));
+                }
+                S::Quit => return self.update(Message::Quit),
+                // Keystrokes can arrive before the new field receives focus
+                // or after a click in the article. Don't invoke story actions.
+                _ => return Task::none(),
+            }
+        }
+        if reader_focused
+            && !self.search_focused
+            && let Some(i) = self.reading.selected_section()
+        {
+            match key {
+                S::Open => return self.read(Read::Jump(i)),
+                S::Up | S::Previous => return self.read(Read::Up),
+                S::Down | S::Next => return self.read(Read::Down),
+                S::Escape | S::Contents => return self.read(Read::Back),
+                S::Quit => return self.update(Message::Quit),
+                _ => return Task::none(),
+            }
+        }
+        if matches!(key, S::FocusMode) && reader_focused && !self.search_focused {
+            if self.reading.book {
+                return self.read(Read::FocusMode);
+            }
+            self.reading.focus_mode = true;
+            self.reading.focus_activity();
+            return self.read(Read::Book);
+        }
         if key == S::Escape {
             self.library.cancel_open();
             if navigation_only {
@@ -866,7 +1053,14 @@ impl FeedLizard {
         if navigation_only
             && matches!(
                 key,
-                S::Unread | S::Library | S::Starred | S::Continue | S::Today | S::Later
+                S::Unread
+                    | S::Library
+                    | S::Starred
+                    | S::Continue
+                    | S::Today
+                    | S::Later
+                    | S::History
+                    | S::Morning
             )
         {
             self.core.nav_bar_set_toggled(false);
@@ -879,13 +1073,14 @@ impl FeedLizard {
                     | S::Filters
                     | S::Discover
                     | S::Import
-                    | S::Move(_)
                     | S::Open
                     | S::Unread
                     | S::Library
                     | S::Starred
                     | S::Continue
                     | S::Today
+                    | S::Morning
+                    | S::History
                     | S::Later
             )
         {
@@ -893,6 +1088,13 @@ impl FeedLizard {
         }
         let message = match key {
             S::Tab(_) | S::Escape => return Task::none(),
+            S::Find | S::FindStep(_)
+                if reader_focused && !navigation_only && self.reading.article.is_some() =>
+            {
+                return self.read(Read::Find);
+            }
+            S::Find => return self.focus_search(),
+            S::FindStep(_) | S::FindEnter(_) => return Task::none(),
             S::Search => return self.focus_search(),
             S::Quit => Message::Quit,
             S::Refresh => Message::Refresh(false),
@@ -900,7 +1102,9 @@ impl FeedLizard {
             S::Add => Message::Dialog(Dialog::Add),
             S::Discover => Message::Dialog(Dialog::Discover),
             S::Import => Message::Dialog(Dialog::Import),
-            S::Filters if !self.library.feeds.is_empty() => Message::Filters,
+            S::Filters if !(self.library.feeds.is_empty() && self.library.stats.articles == 0) => {
+                Message::Filters
+            }
             S::Filters => return Task::none(),
             S::Unread => Message::Select(Scope::Unread),
             S::Library => Message::Select(Scope::Library),
@@ -908,11 +1112,20 @@ impl FeedLizard {
             S::Continue => Message::Select(Scope::Continue),
             S::Today => Message::Select(Scope::Today),
             S::Later => Message::Select(Scope::Later),
-            _ if navigation_only || self.library.feeds.is_empty() => return Task::none(),
+            S::Morning => Message::Select(Scope::Morning),
+            S::History => Message::Select(Scope::History),
+            S::Help => Message::Dialog(Dialog::Shortcuts),
+            S::SaveImage => return Task::none(),
+            _ if navigation_only
+                || (self.library.feeds.is_empty() && self.library.stats.articles == 0) =>
+            {
+                return Task::none();
+            }
             S::Layout if !self.reading.book => Message::ToggleLayout,
             S::Layout => return Task::none(),
+            S::Move(next) if reader_focused => return self.follow_story(next),
             S::Move(next) => return self.move_selection(next, 1),
-            S::Previous | S::Next if self.prefs.magazine && !reader_focused => {
+            S::Previous | S::Next if self.magazine() && !reader_focused => {
                 return self.move_selection(key == S::Next, 1);
             }
             S::Open => return self.open_selected(),
@@ -939,7 +1152,7 @@ impl FeedLizard {
             S::Up | S::Down if !reader_focused => {
                 return self.move_selection(
                     key == S::Down,
-                    if self.prefs.magazine {
+                    if self.magazine() {
                         let (columns, lead) = self.library.grid_layout.get();
                         if lead && key == S::Down && self.library.selected_index() == Some(0) {
                             1
@@ -954,6 +1167,8 @@ impl FeedLizard {
             S::Original => Message::Read(Read::Original),
             S::Copy => Message::Read(Read::Copy),
             S::FullText => Message::Read(Read::FullText),
+            S::Contents => Message::Read(Read::Contents),
+            S::FocusMode => return Task::none(),
             S::Book => Message::Read(Read::Book),
             S::Zoom(delta) => Message::Read(Read::Zoom(delta)),
             S::Previous => Message::Read(Read::Previous),
@@ -986,6 +1201,22 @@ impl FeedLizard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn image_save_shortcut_is_separate_from_starring() {
+        assert!(matches!(
+            binding(Key::Character("s"), Modifiers::CTRL),
+            Some(Shortcut::SaveImage)
+        ));
+        assert!(matches!(
+            binding(Key::Character("s"), Modifiers::empty()),
+            Some(Shortcut::Star)
+        ));
+        assert!(matches!(
+            binding(Key::Character("?"), Modifiers::SHIFT),
+            Some(Shortcut::Help)
+        ));
+    }
+
     #[test]
     fn compact_list_never_sends_shortcuts_to_a_cached_article() {
         for command in [
@@ -1042,7 +1273,19 @@ mod tests {
         );
         assert_eq!(
             binding(Key::Character("f"), Modifiers::CTRL),
+            Some(Shortcut::Find)
+        );
+        assert_eq!(
+            binding(Key::Character("/"), Modifiers::empty()),
             Some(Shortcut::Search)
+        );
+        assert_eq!(
+            binding(Key::Named(Named::F3), Modifiers::SHIFT),
+            Some(Shortcut::FindStep(false))
+        );
+        assert_eq!(
+            binding(Key::Character("g"), Modifiers::CTRL),
+            Some(Shortcut::FindStep(true))
         );
         assert_eq!(
             binding(Key::Character("f"), Modifiers::empty()),

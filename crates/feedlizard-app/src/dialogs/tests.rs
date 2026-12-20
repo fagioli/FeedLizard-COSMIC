@@ -275,3 +275,132 @@ fn temporary_filters_are_distinct_from_saving_and_deleting() {
         [Effect::Storage(Storage::DeleteSmart(6))]
     ));
 }
+
+#[test]
+fn browser_requests_keep_edits_and_require_explicit_confirmation() {
+    let mut d = Dialogs::default();
+    send(&mut d, Msg::Add);
+    send(&mut d, Msg::Input("unfinished".into()));
+    let link = "https://example.org/rss?a=1&b=2";
+    d.review_feed(link.into());
+    d.review_feed(link.into());
+    assert!(matches!(d.screen,Some(Screen::Add{ref url,..}) if url=="unfinished"));
+    assert!(send(&mut d, Msg::Close).is_empty());
+    assert!(matches!(d.screen,Some(Screen::Add{review:true,ref url,..}) if url==link));
+    assert!(
+        matches!(send(&mut d,Msg::Submit).as_slice(),[Effect::Network(Network::AddFeed(url))] if url==link)
+    );
+    assert!(!d.is_open());
+    d.review_feed(link.into());
+    assert!(send(&mut d, Msg::Close).is_empty());
+    assert!(!d.is_open());
+}
+
+#[test]
+fn queued_review_keeps_the_input_widget_in_sync_with_the_form() {
+    use cosmic::iced::advanced::widget::{Tree, tree::NAMED};
+
+    fn same_shape(actual: &Tree, fresh: &Tree) {
+        assert_eq!(actual.tag, fresh.tag);
+        assert_eq!(actual.children.len(), fresh.children.len());
+        for (old, new) in actual.children.iter().zip(&fresh.children) {
+            same_shape(old, new);
+        }
+    }
+
+    for editor in [Msg::Add, Msg::NewFolder] {
+        let mut d = Dialogs::default();
+        send(&mut d, editor);
+        send(&mut d, Msg::Input("draft".into()));
+        let mut tree = Tree::new(d.view(&[]).unwrap().as_widget());
+        d.review_feed("https://example.org/rss".into());
+        for msg in [
+            Msg::Close,
+            Msg::Input(String::new()),
+            Msg::Input("example.org".into()),
+        ] {
+            send(&mut d, msg);
+            let mut dialog = d.view(&[]).unwrap();
+            // Reconcile the existing controls as iced does before laying out a frame.
+            NAMED.with(|named| *named.borrow_mut() = tree.take_all_named());
+            tree.diff(dialog.as_widget_mut());
+            NAMED.with(|named| named.borrow_mut().clear());
+            same_shape(&tree, &Tree::new(dialog.as_widget()));
+        }
+    }
+}
+
+#[test]
+fn firefox_checks_only_on_install_and_can_retry() {
+    let mut d = Dialogs::default();
+    assert!(send(&mut d, Msg::Firefox).is_empty());
+    assert!(matches!(
+        send(&mut d, Msg::InstallFirefox).as_slice(),
+        [Effect::Task(_)]
+    ));
+    assert!(send(&mut d, Msg::FirefoxChecked(1, Err("Offline"))).is_empty());
+    assert!(matches!(
+        send(&mut d, Msg::InstallFirefox).as_slice(),
+        [Effect::Task(_)]
+    ));
+    let link = "https://github.com/fagioli/FeedLizard-COSMIC/releases/download/firefox/feedlizard-0.1.0.xpi";
+    assert!(
+        matches!(send(&mut d,Msg::FirefoxChecked(2,Ok(link.into()))).as_slice(),
+        [Effect::OpenExtension(url)] if url==link)
+    );
+    assert!(matches!(
+        send(&mut d, Msg::CopyFirefoxUrl).as_slice(),
+        [Effect::Task(_), Effect::Toast(_)]
+    ));
+    send(&mut d, Msg::Close);
+    assert!(!d.is_open());
+}
+
+#[test]
+fn skipping_firefox_ignores_a_late_download_check() {
+    let mut d = Dialogs::default();
+    assert!(send(&mut d, Msg::Firefox).is_empty());
+    assert!(matches!(
+        send(&mut d, Msg::InstallFirefox).as_slice(),
+        [Effect::Task(_)]
+    ));
+    assert!(send(&mut d, Msg::InstallFirefox).is_empty());
+    assert!(send(&mut d, Msg::Close).is_empty());
+    send(&mut d, Msg::Firefox);
+    assert!(send(&mut d, Msg::FirefoxChecked(1, Ok("old".into()))).is_empty());
+    assert!(matches!(
+        d.screen,
+        Some(Screen::Firefox(firefox::Setup::Ready))
+    ));
+}
+
+#[test]
+fn existing_subscription_opens_locally_but_edited_address_and_import_are_not_discarded() {
+    let mut library = feedlizard_storage::Library::open(":memory:").unwrap();
+    library.import_opml(r#"<opml><body><outline text="Daily" xmlUrl="https://example.org/news?topic=1"/></body></opml>"#, 1).unwrap();
+    let feeds = library.list_feeds().unwrap();
+    let mut d = Dialogs::default();
+    let address = "https://EXAMPLE.org:443/news?topic=1#top";
+    d.review_feed(address.into());
+    let opened = d.update(Msg::Submit, &feeds, &[]);
+    assert!(matches!(opened.as_slice(), [Effect::OpenFeed(id)] if id == &feeds[0].stable_id));
+    d.review_feed(address.into());
+    send(
+        &mut d,
+        Msg::Input("https://example.org/news?topic=2".into()),
+    );
+    assert!(
+        matches!(d.update(Msg::Submit, &feeds, &[]).as_slice(), [Effect::Network(Network::AddFeed(url))] if url.ends_with("topic=2"))
+    );
+    d.candidates(vec![(address.into(), None)]);
+    assert!(matches!(
+        d.update(Msg::Submit, &feeds, &[]).as_slice(),
+        [Effect::OpenFeed(_)]
+    ));
+    d.missing_url("<feed/>".into());
+    send(&mut d, Msg::Input(address.into()));
+    assert!(matches!(
+        d.update(Msg::Submit, &feeds, &[]).as_slice(),
+        [Effect::Storage(Storage::ImportFeedDocument { .. })]
+    ));
+}

@@ -150,6 +150,9 @@ pub(super) struct EditFeed {
     name: String,
     folders: Vec<(Option<i64>, String)>,
     selected: usize,
+    pub(super) favorite: bool,
+    pub(super) notify: bool,
+    health: String,
     failures: u32,
 }
 
@@ -176,6 +179,9 @@ impl EditFeed {
             name: feed.custom_name.clone().unwrap_or_default(),
             folders: choices,
             selected,
+            favorite: feed.favorite,
+            notify: feed.notify,
+            health: super::options::health(feed),
             failures: feed.consecutive_failures,
         }
     }
@@ -193,11 +199,19 @@ impl EditFeed {
             .push(text::caption("Leave blank to use the publisher’s title."))
             .push(text::heading("Folder"))
             .push(w::dropdown(choices, Some(self.selected), Msg::ChooseFolder))
+            .push(
+                w::checkbox(self.favorite)
+                    .label("Favorite · Morning Edition")
+                    .on_toggle(Msg::Favorite),
+            )
+            .push(
+                w::checkbox(self.notify)
+                    .label("Notify me about new stories")
+                    .on_toggle(Msg::Notify),
+            )
             .push(w::divider::horizontal::light());
         if self.failures > 0 {
-            fields = fields.push(text::body(
-                "The latest refresh failed. Your saved articles are still available.",
-            ));
+            fields = fields.push(text::body(self.health.as_str()));
         }
         fields = fields
             .push(button::standard("Refresh Feed").on_press(Msg::RefreshFeed))
@@ -205,7 +219,7 @@ impl EditFeed {
         sheet(
             "Manage Feed",
             fields,
-            if self.failures > 0 { 488.0 } else { 430.0 },
+            if self.failures > 0 { 590.0 } else { 520.0 },
         )
         .primary_action(submit(
             "Save",
@@ -216,11 +230,14 @@ impl EditFeed {
 }
 
 fn field<'a>(placeholder: &'a str, value: &'a str) -> Element<'a, Msg> {
-    w::text_input(placeholder, value)
+    // iced matches named children by ID but lays them out by position.
+    // Keep the field at index zero even when a queued review adds an
+    // origin above it, or editing the address removes that origin.
+    let input = w::text_input(placeholder, value)
         .id(field_id())
         .on_input(Msg::Input)
-        .on_submit(|_| Msg::Submit)
-        .into()
+        .on_submit(|_| Msg::Submit);
+    w::Column::new().push(input).into()
 }
 
 fn web_url(input: &str) -> Option<String> {
@@ -244,8 +261,31 @@ fn web_url(input: &str) -> Option<String> {
     Some(url.to_string())
 }
 
-fn add(url: &str, importing: bool) -> Element<'_, Msg> {
-    let (title, description, label) = if importing {
+fn existing_feed(url: &str, feeds: &[FeedRecord]) -> Option<String> {
+    let id = feedlizard_core::identity::feed_id(url);
+    feeds.iter().any(|feed| feed.stable_id == id).then_some(id)
+}
+
+fn add<'a>(url: &'a str, importing: bool, review: bool, feeds: &[FeedRecord]) -> Element<'a, Msg> {
+    let address = web_url(url);
+    let existing = !importing
+        && address
+            .as_deref()
+            .and_then(|url| existing_feed(url, feeds))
+            .is_some();
+    let (title, description, label) = if existing {
+        (
+            "Already subscribed",
+            "This feed is in your library. Open it or enter a different address.",
+            "Open Feed",
+        )
+    } else if review {
+        (
+            "Review subscription",
+            "Check the address before FeedLizard contacts this site.",
+            "Add Feed",
+        )
+    } else if importing {
         (
             "Feed Address",
             "This file has no subscription URL. Enter the address FeedLizard should use for updates.",
@@ -258,9 +298,14 @@ fn add(url: &str, importing: bool) -> Element<'_, Msg> {
             "Add Feed",
         )
     };
-    let valid = web_url(url).is_some();
-    let mut content = w::Column::new()
-        .spacing(12)
+    let valid = address.is_some();
+    let mut content = w::Column::new().spacing(12);
+    if review && let Some(origin) = address.and_then(|a| url::Url::parse(&a).ok()) {
+        content = content.push(
+            text::heading(origin.origin().ascii_serialization()).class(cosmic::theme::Text::Accent),
+        );
+    }
+    content = content
         .push(text::body(description))
         .push(field("https://example.com/feed", url));
     if !valid && !url.trim().is_empty() {
@@ -268,7 +313,7 @@ fn add(url: &str, importing: bool) -> Element<'_, Msg> {
             "Enter an HTTP or HTTPS address without a username or password.",
         ));
     }
-    if !importing {
+    if !review && !importing {
         content = content.push(
             button::text("Discover Feeds")
                 .leading_icon(w::icon::from_name("system-search-symbolic"))
@@ -337,9 +382,13 @@ fn candidates(items: &[(String, Option<String>)], selected: usize) -> Element<'_
     .into()
 }
 
-pub(super) fn view(screen: &Screen) -> Element<'_, Msg> {
+pub(super) fn view<'a>(screen: &'a Screen, feeds: &[FeedRecord]) -> Element<'a, Msg> {
     match screen {
-        Screen::Add { url, document } => add(url, document.is_some()),
+        Screen::Add {
+            url,
+            document,
+            review,
+        } => add(url, document.is_some(), *review, feeds),
         Screen::Discover(directory) => directory.view(),
         Screen::Candidates { items, selected } => candidates(items, *selected),
         Screen::Feed(feed) => feed.view(),
@@ -376,7 +425,14 @@ pub(super) fn view(screen: &Screen) -> Element<'_, Msg> {
                 .body(detail.as_str())
                 .width(450.0)
                 .secondary_action(button::standard("Cancel").on_press(Msg::Close));
-            if matches!(command, Storage::MarkAllRead(_)) {
+            if let Storage::Archive(id) = command {
+                dialog
+                    .primary_action(submit("Keep Saved Stories", true))
+                    .tertiary_action(
+                        button::destructive("Delete All").on_press(Msg::RemoveAll(id.clone())),
+                    )
+                    .into()
+            } else if matches!(command, Storage::MarkAllRead(_)) {
                 dialog.primary_action(submit(*label, true)).into()
             } else {
                 dialog
@@ -384,7 +440,12 @@ pub(super) fn view(screen: &Screen) -> Element<'_, Msg> {
                     .into()
             }
         }
-        Screen::Filters(_) | Screen::Settings(_) | Screen::Backup(_) => {
+        Screen::Shortcuts
+        | Screen::Firefox(_)
+        | Screen::Options(_)
+        | Screen::Filters(_)
+        | Screen::Settings(_)
+        | Screen::Backup(_) => {
             unreachable!("handled by parent")
         }
     }
@@ -412,6 +473,7 @@ impl Dialogs {
                 // A desktop activation can arrive while a key or edit is open.
                 let editing = self.is_open();
                 self.enqueue(Screen::Add {
+                    review: false,
                     url: String::new(),
                     document: None,
                 });
@@ -507,10 +569,10 @@ impl Dialogs {
                     title: "Unsubscribe?",
                     label: "Unsubscribe",
                     detail: format!(
-                        "Remove {} and all its saved articles from this device? This can’t be undone.",
+                        "Stop following {}? Keep starred and Read Later stories in your library, or permanently delete all stories from this feed.",
                         item.display_name
                     ),
-                    command: Storage::RemoveFeed(id),
+                    command: Storage::Archive(id),
                 });
                 return vec![];
             }
@@ -542,6 +604,7 @@ impl Dialogs {
                 let location = match &scope {
                     OwnedScope::Library | OwnedScope::Unread => "all feeds".to_string(),
                     OwnedScope::Starred => "Starred".to_string(),
+                    OwnedScope::Morning => "Morning Edition".to_owned(),
                     OwnedScope::Today => "Today".to_string(),
                     OwnedScope::Later => "Read Later".to_string(),
                     OwnedScope::Filtered(s) => {
@@ -551,6 +614,7 @@ impl Dialogs {
                             "these filtered results".to_string()
                         }
                     }
+                    OwnedScope::History => "History".into(),
                     OwnedScope::Continue => "Continue Reading".to_string(),
                     OwnedScope::Feed(id) => feed(id)
                         .map_or_else(|| "this feed".into(), |item| item.display_name.clone()),
@@ -578,12 +642,14 @@ impl Dialogs {
         };
         let mut effects = Vec::new();
         match screen {
-            Screen::Add { url, document } => {
+            Screen::Add { url, document, .. } => {
                 let Some(url) = web_url(url) else {
                     return effects;
                 };
                 effects.push(if let Some(document) = document.take() {
                     Effect::Storage(Storage::ImportFeedDocument { url, document })
+                } else if let Some(id) = existing_feed(&url, feeds) {
+                    Effect::OpenFeed(id)
                 } else {
                     Effect::Network(Network::AddFeed(url))
                 });
@@ -605,7 +671,11 @@ impl Dialogs {
                 let Some((url, _)) = items.get(*selected) else {
                     return effects;
                 };
-                effects.push(Effect::Network(Network::AddFeed(url.clone())));
+                effects.push(if let Some(id) = existing_feed(url, feeds) {
+                    Effect::OpenFeed(id)
+                } else {
+                    Effect::Network(Network::AddFeed(url.clone()))
+                });
             }
             Screen::Folder { id, name } => {
                 let name = name.trim().to_owned();
@@ -624,6 +694,13 @@ impl Dialogs {
                 }
                 let name = (!name.is_empty()).then(|| name.to_owned());
                 if let Some(feed) = feeds.iter().find(|feed| feed.stable_id == item.id) {
+                    if (item.favorite, item.notify) != (feed.favorite, feed.notify) {
+                        effects.push(Effect::Storage(Storage::Favorite(
+                            item.id.clone(),
+                            item.favorite,
+                            item.notify,
+                        )));
+                    }
                     if name != feed.custom_name {
                         effects.push(Effect::Storage(Storage::RenameFeed {
                             id: item.id.clone(),
