@@ -12,6 +12,17 @@ the feed excerpt and the full article.
 Your library lives on your computer. There’s no account to create, no advertising
 and no telemetry.
 
+## Source code and development
+
+The `main` branch tracks the stable 1.0 release. For **FeedLizard 1.1**, browse
+the [development branch](https://github.com/fagioli/FeedLizard-COSMIC/tree/codex/reading-experience)
+or [follow the commit history](https://github.com/fagioli/FeedLizard-COSMIC/commits/codex/reading-experience/).
+
+For [1.1 Beta 3](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-beta.3),
+see the [exact source code](https://github.com/fagioli/FeedLizard-COSMIC/tree/v1.1.0-beta.3)
+and the [GitHub Actions run](https://github.com/fagioli/FeedLizard-COSMIC/actions/runs/50950348512)
+that built and tested the Flatpak and Debian packages.
+
 ## Install FeedLizard 1.0
 
 **Upgrading or building from source?** Quit FeedLizard and
