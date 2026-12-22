@@ -1,12 +1,12 @@
-# A five-minute test for FeedLizard 1.1 Beta 2
+# A five-minute test for FeedLizard 1.1 Beta 3
 
 Can you get from a fresh install to reading a story, close the app and pick
 up where you stopped? A short report helps us see which Linux desktops and
 machines people actually use.
 
-[Back up your library](DISTRIBUTION.md#repository-retention-and-rollback) before testing. The beta Flatpak shares its library with Beta 1 and keeps it separate from 1.0. The Debian package upgrades the existing library. You need the pre-upgrade backup to return to 1.0 or Beta 1.
+[Back up your library](DISTRIBUTION.md#repository-retention-and-rollback) before testing. The beta Flatpak shares its library with Beta 1 and Beta 2 and keeps it separate from 1.0. The Debian package upgrades the existing library. You need the pre-upgrade backup to return to 1.0 or Beta 1.
 
-1. Download **one** package from [FeedLizard 1.1 Beta 2](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-beta.2).
+1. Download **one** package from [FeedLizard 1.1 Beta 3](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-beta.3).
    Pick the Flatpak for most desktops or the Debian package for Debian 13
    and Ubuntu 26.04. The Debian package includes the COSMIC applet.
 2. Press **Ctrl+D**, open **Linux & Open Source** and choose a public feed.
@@ -20,7 +20,13 @@ machines people actually use.
    reader first. On older virtual machines, [check the compositor version](DISTRIBUTION.md#cosmic-in-a-virtual-machine)
    before minimizing.
 
-## Try a new feature
+## Try the new reading controls
+
+- In Pages or Book View, press **G** and drag the slider. The triangle should stay where you started. Press **Esc** to return without changing your saved place.
+- Press **G**, type a different page number and press **Enter**. Resize the window, then press **Ctrl+Z** within ten seconds. Look for the same passage even if the page number changed.
+- Press **G** and **End**. The finish check should appear only after you press **Enter**. If another story is available, check that it stays unread until you open it.
+
+## Other things to try
 
 - In a long article, use **Ctrl+F** to find a phrase. Try **Enter** and **Shift+Enter** to move between matches, then **Esc** to keep reading there.
 - Mark a feed as a favorite in **Manage Feed**. Open **Morning Edition** with **Ctrl+7** and check its stories from today.
@@ -28,7 +34,7 @@ machines people actually use.
 
 ## Tell us what happened
 
-[Share a test result on GitHub](https://github.com/fagioli/FeedLizard-COSMIC/issues/new?title=FeedLizard+1.1+Beta+2+on+Linux&body=Distribution+and+version+%E2%80%94+%0ADesktop+and+display+server+%E2%80%94+%0AProcessor+and+package+%E2%80%94+%0AWhat+I+tried+%E2%80%94+%0AWhat+worked+%E2%80%94+%0AWhat+I+would+change+%E2%80%94+%0A%0APlease+omit+private+URLs%2C+screenshots+of+personal+feeds+and+keys.) or
+[Share a test result on GitHub](https://github.com/fagioli/FeedLizard-COSMIC/issues/new?title=FeedLizard+1.1+Beta+3+on+Linux&body=Distribution+and+version+%E2%80%94+%0ADesktop+and+display+server+%E2%80%94+%0AProcessor+and+package+%E2%80%94+%0AWhat+I+tried+%E2%80%94+%0AWhat+worked+%E2%80%94+%0AWhat+I+would+change+%E2%80%94+%0A%0APlease+omit+private+URLs%2C+screenshots+of+personal+feeds+and+keys.) or
 [report a reproducible bug](https://github.com/fagioli/FeedLizard-COSMIC/issues/new?template=bug.yml).
 A successful test is helpful too. Include the distribution, desktop, processor
 and package you tried. If you only had time for one step, tell us which one.

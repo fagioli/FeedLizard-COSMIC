@@ -234,14 +234,15 @@ when you upgrade. Each format has its own library.
 
 | Installation | Library folder |
 | --- | --- |
-| Flatpak 1.1 Beta 1 and Beta 2 | `~/.var/app/io.github.fagioli.FeedLizard-COSMIC/data/feedlizard/` |
+| Flatpak 1.1 Betas 1–3 | `~/.var/app/io.github.fagioli.FeedLizard-COSMIC/data/feedlizard/` |
 | Flatpak 1.0.0 | `~/.var/app/io.github.feedlizard.FeedLizard/data/feedlizard/` |
 | Native package or source build | `~/.local/share/feedlizard/` or `$XDG_DATA_HOME/feedlizard/` if set |
 
 If you set `FEEDLIZARD_DB_PATH`, back up that file and any accompanying
 `-wal` and `-shm` files instead.
 
-**FeedLizard 1.1 Beta 2 uses schema 11.** It records up to 500 recent
+**FeedLizard 1.1 Beta 2 and Beta 3 use schema 11.** No database migration
+is needed between these two builds. This version of the schema records up to 500 recent
 articles and the last reading session in the local library. Before changing
 an existing database, FeedLizard uses the SQLite backup API and checks
 the integrity and version of the copy. The sibling file is named

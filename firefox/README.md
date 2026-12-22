@@ -1,7 +1,7 @@
 # FeedLizard for Firefox
 
 The optional extension works with Firefox 140 or later on Linux and
-FeedLizard 1.1 Beta 2. Older desktop releases lack the
+FeedLizard 1.1 Beta 2 or later. Older desktop releases lack the
 `feedlizard://` handler. You can always copy a feed address and paste it into
 **Add a Feed**.
 
@@ -48,8 +48,8 @@ approve the subscription. Firefox checks GitHub for extension updates.
 
 ## Temporary installation
 
-Install [FeedLizard 1.1 Beta 2](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-beta.2)
-and download the [temporary Firefox ZIP](https://github.com/fagioli/FeedLizard-COSMIC/releases/download/v1.1.0-beta.2/FeedLizard-Firefox-0.1.2-temporary.zip).
+Install [FeedLizard 1.1 Beta 3](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-beta.3)
+and download the [temporary Firefox ZIP](https://github.com/fagioli/FeedLizard-COSMIC/releases/download/v1.1.0-beta.3/FeedLizard-Firefox-0.1.2-temporary.zip).
 Leave the ZIP compressed.
 Check the desktop registration and dismiss the test prompt with **Cancel**.
 

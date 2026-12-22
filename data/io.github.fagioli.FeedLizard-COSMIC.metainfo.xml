@@ -32,6 +32,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.1.0-beta.3" date="2026-12-21" type="development">
+      <description>
+        <p>Press G to preview pages or type a page number. A marker shows where you started. Undo a jump to return to the same passage after resizing the window.</p>
+        <p>A checkmark shows when you reach the end of an article. Open the next story when you are ready.</p>
+        <p>FeedLizard now exits cleanly if the display is unavailable at startup. This release uses the same library format as 1.1 Beta 2.</p>
+      </description>
+    </release>
     <release version="1.1.0-beta.2" date="2026-12-19" type="development">
       <description>
         <p>Start with Morning Edition, search inside articles, jump to a heading and save photos. FeedLizard remembers your last reading session.</p>

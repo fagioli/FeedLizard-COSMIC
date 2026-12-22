@@ -15,11 +15,11 @@ and no telemetry.
 ## Install FeedLizard
 
 [Download 1.0.0 stable](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.0.0)
-or [try 1.1 Beta 2](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-beta.2).
+or [try 1.1 Beta 3](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-beta.3).
 
 **Before trying the beta**, quit the reader and [back up your library](docs/DISTRIBUTION.md#repository-retention-and-rollback).
-The Debian package upgrades the existing database. The beta Flatpak shares a library
-with 1.1 Beta 1 and uses a separate library from 1.0. Keep your original backup
+The Debian package uses your existing native library. All three 1.1 beta Flatpaks
+share a library separate from 1.0. Beta 3 keeps the Beta 2 database format. Keep your original backup
 to return to 1.0 or Beta 1. [Copy your 1.0 library](docs/DISTRIBUTION.md#moving-a-library-from-the-10-flatpak)
 before the first launch if you want to keep your history.
 
@@ -81,7 +81,7 @@ window to use a single pane. Switch between **Scroll** and **Pages**, or open
 the space available. Change the text size from 80% to 160% and choose the system,
 light or dark appearance in **Preferences**.
 
-### Preview pages (unreleased)
+### New in 1.1 Beta 3
 
 In **Pages** or **Book View**, click the page number or press **G** to skim
 a long article. Drag the slider, use the arrow keys, or type a page number.
@@ -100,10 +100,10 @@ is available, choose it or press **J** when you’re ready to open it.
 
 ### New in 1.1 Beta 2
 
-Beta 2 uses **schema 11**. Before upgrading an existing
+Beta 2 and Beta 3 use **schema 11**. Before upgrading an older
 library, FeedLizard saves a verified, unencrypted SQLite copy beside it.
-Keep that file private and make a separate backup before testing. Earlier
-builds cannot open the upgraded database. Beta 1 used schema 8.
+Keep that file private and make a separate backup before testing. FeedLizard 1.0
+and 1.1 Beta 1 cannot open the upgraded database. Beta 1 used schema 8.
 
 - **Connect Firefox…** on the welcome screen or under **Preferences →
   Browser integration** offers an optional feed picker. Press **Alt+Shift+L**
@@ -234,8 +234,8 @@ neighboring article directly.
 | O / Ctrl+Shift+C | Open the original in your browser or copy its link |
 | F11 | Toggle Book View |
 | ← / → | Turn pages in Pages or Book View |
-| G | Preview pages or type a page number, then Enter to jump or Esc to cancel (unreleased) |
-| Ctrl+Z | Undo a recent jump in Pages or Book View (unreleased) |
+| G | Preview pages or type a page number, then Enter to jump or Esc to cancel (1.1 Beta 3) |
+| Ctrl+Z | Undo a recent jump in Pages or Book View (1.1 Beta 3) |
 | Ctrl+Plus / Ctrl+Minus / Ctrl+0 | Enlarge, reduce or reset article text |
 | / | Search all articles |
 | Ctrl+F | Search the library, or find text in the open article (1.1 Beta 2) |
