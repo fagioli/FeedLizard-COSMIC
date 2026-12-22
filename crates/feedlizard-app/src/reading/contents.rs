@@ -66,8 +66,7 @@ impl Reading {
         self.contents = None;
         self.focus_activity();
         if self.paged {
-            self.pages.get_mut().jump(offset);
-            Effect::None
+            self.pages.get_mut().jump_with_undo(offset)
         } else {
             self.scroll.jump_to(block);
             Effect::LocateHeading

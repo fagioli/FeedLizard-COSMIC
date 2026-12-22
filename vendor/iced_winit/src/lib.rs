@@ -91,7 +91,7 @@ where
     let settings = program.settings();
     let window_settings = program.window();
 
-    let event_loop = EventLoop::new().expect("Create event loop");
+    let event_loop = EventLoop::new().map_err(error::Error::EventLoop)?;
 
     #[cfg(wayland_platform)]
     let is_wayland =

@@ -421,6 +421,10 @@ fn shortcuts() -> Element<'static, Msg> {
             &[
                 ("J  /  K", "Next or previous story"),
                 ("←  /  →", "Turn pages"),
+                ("G", "Preview pages, then type a page number"),
+                ("Home  /  End", "Preview first or last page"),
+                ("Enter  /  Esc", "Jump to preview or cancel"),
+                ("Ctrl + Z", "Undo a page jump"),
                 ("Ctrl + F", "Find in article"),
                 ("F3  /  Shift + F3", "Next or previous match"),
                 ("C", "Contents"),

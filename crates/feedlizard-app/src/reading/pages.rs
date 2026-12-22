@@ -76,6 +76,13 @@ impl Sheet {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Finish {
+    AfterText,
+    Header,
+    Footer,
+}
+
 #[derive(Default)]
 pub(super) struct Layout {
     sheet: Option<Sheet>,
@@ -84,11 +91,45 @@ pub(super) struct Layout {
     starts: Vec<usize>,
     index: usize,
     anchor: usize,
+    // A preview is a text offset, independent of the position written to
+    // storage. Both can survive a resize, zoom or late image decode.
+    preview: Option<Preview>,
+    undo: Option<JumpOrigin>,
     // Keep the exact scroll progress for a round trip, and the matching
     // text offset when the scroll layout has been measured.
     target: Option<(f32, Option<usize>)>,
     prior_progress: f32,
     wheel: Wheel,
+}
+
+// Page indices go stale on reflow. Keep the original text position and
+// any precise scroll target so Undo can restore either kind of bookmark.
+struct JumpOrigin {
+    id: widget::Id,
+    anchor: usize,
+    target: Option<(f32, Option<usize>)>,
+    progress: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Preview {
+    offset: usize,
+    // Keep a typed number separate from the text address. An invalid number
+    // leaves the last readable page on screen until the reader corrects it.
+    number: Option<usize>,
+}
+
+impl Preview {
+    fn at(offset: usize) -> Self {
+        Self {
+            offset,
+            number: None,
+        }
+    }
+
+    fn invalid_number(self, count: usize) -> Option<usize> {
+        self.number.filter(|n| !(1..=count).contains(n))
+    }
 }
 
 #[derive(Default)]
@@ -359,9 +400,27 @@ impl Layout {
                     },
                 );
             }
-            self.starts = page_starts(&self.pages);
+            let starts = page_starts(&self.pages);
+            if starts != self.starts
+                && let Some(preview) = &mut self.preview
+            {
+                // Valid input follows the same text after reflow. Never silently
+                // accept a different page when the user entered an invalid number.
+                if let Some(n) = preview.invalid_number(self.starts.len()) {
+                    if let Some(&offset) = n.checked_sub(1).and_then(|i| starts.get(i)) {
+                        preview.offset = offset;
+                    }
+                } else {
+                    preview.number = None;
+                }
+            }
+            self.starts = starts;
             self.sheet = Some(sheet);
         }
+        self.locate_anchor();
+    }
+
+    fn locate_anchor(&mut self) {
         // Until the reader actually turns a page, retain the exact scroll
         // position. A wider, single-page spread would otherwise erase it.
         if let Some((target, offset)) = self.target {
@@ -424,25 +483,173 @@ impl Layout {
     }
 
     pub(super) fn jump(&mut self, anchor: usize) {
+        self.undo = None;
         self.wheel = Wheel::default();
         self.target = None;
         self.anchor = anchor;
         self.index = page_at(&self.starts, anchor) / self.step() * self.step();
     }
 
+    pub(super) fn jump_with_undo(&mut self, anchor: usize) -> Effect {
+        if self.anchor == anchor {
+            return Effect::None;
+        }
+        let id = widget::Id::unique();
+        let origin = JumpOrigin {
+            id: id.clone(),
+            anchor: self.anchor,
+            target: self.target,
+            progress: self.position(),
+        };
+        self.jump(anchor);
+        self.undo = Some(origin);
+        Effect::OfferJumpUndo(id)
+    }
+
+    pub(super) fn undo_id(&self) -> Option<widget::Id> {
+        self.undo.as_ref().map(|origin| origin.id.clone())
+    }
+
+    pub(super) fn clear_undo(&mut self) {
+        self.undo = None;
+    }
+
+    pub(super) fn finish_undo(&mut self, id: &widget::Id, restore: bool) {
+        // A previous article's timeout or click may arrive after a newer jump.
+        if self.undo.as_ref().is_some_and(|origin| &origin.id == id)
+            && let Some(origin) = self.undo.take()
+            && restore
+        {
+            self.wheel = Wheel::default();
+            self.anchor = origin.anchor;
+            self.target = origin.target;
+            self.prior_progress = origin.progress;
+            self.locate_anchor();
+        }
+    }
+
+    pub(super) fn previewing(&self) -> bool {
+        self.preview.is_some()
+    }
+
+    fn visible_index(&self) -> usize {
+        self.preview.map_or(self.index, |preview| {
+            page_at(&self.starts, preview.offset) / self.step() * self.step()
+        })
+    }
+
+    // Short stories can fit entirely on screen. In that case put the
+    // check below the last line so it reads as an end mark.
+    fn finish(&self, width: f32) -> Option<Finish> {
+        if self.previewing() || self.pages.is_empty() || self.index + self.step() < self.pages.len()
+        {
+            None
+        } else if self.index == 0 {
+            Some(Finish::AfterText)
+        } else if width < 660. {
+            Some(Finish::Header)
+        } else {
+            Some(Finish::Footer)
+        }
+    }
+
+    fn preview_origin(&self) -> Option<f32> {
+        let last = self.pages.len().saturating_sub(1) / self.step();
+        (last > 0).then(|| (self.index / self.step()) as f32 / last as f32)
+    }
+
+    pub(super) fn can_preview(&self) -> bool {
+        self.pages.len() > self.step()
+    }
+
+    pub(super) fn start_preview(&mut self) {
+        if self.can_preview() {
+            self.clear_undo();
+            self.wheel = Wheel::default();
+            self.preview = Some(Preview::at(self.anchor));
+        }
+    }
+
+    pub(super) fn preview_spread(&mut self, spread: usize) {
+        if self.previewing()
+            && let Some(&offset) = self.starts.get(spread.saturating_mul(self.step()))
+        {
+            self.wheel = Wheel::default();
+            self.preview = Some(Preview::at(offset));
+        }
+    }
+
+    pub(super) fn preview_digit(&mut self, digit: Option<u8>) {
+        let Some(preview) = &mut self.preview else {
+            return;
+        };
+        let current = preview.number.unwrap_or(0);
+        preview.number = match digit {
+            Some(d @ 0..=9) if current <= self.starts.len() => {
+                Some(current.saturating_mul(10).saturating_add(d as usize))
+            }
+            Some(_) => return,
+            None if preview.number.is_none() => return,
+            None => (current >= 10).then_some(current / 10),
+        };
+        self.wheel = Wheel::default();
+        match preview.number {
+            Some(n) if (1..=self.starts.len()).contains(&n) => preview.offset = self.starts[n - 1],
+            None => preview.offset = self.anchor,
+            _ => {}
+        }
+    }
+
+    pub(super) fn preview_edge(&mut self, last: bool) {
+        let end = self.pages.len().saturating_sub(1) / self.step();
+        self.preview_spread(if last { end } else { 0 });
+    }
+
+    pub(super) fn end_preview(&mut self, commit: bool) -> Effect {
+        // Staying on the current spread must preserve a more precise saved
+        // position, including a scroll target in the middle of a paragraph.
+        let Some(preview) = self.preview else {
+            return Effect::None;
+        };
+        if commit && preview.invalid_number(self.pages.len()).is_some() {
+            return Effect::None;
+        }
+        // A typed page can explicitly target the right half of this spread.
+        let moved = self.visible_index() != self.index
+            || preview
+                .number
+                .is_some_and(|n| n != self.section_page(self.anchor));
+        self.wheel = Wheel::default();
+        self.preview = None;
+        if commit && moved {
+            self.jump_with_undo(preview.offset)
+        } else {
+            Effect::None
+        }
+    }
+
     pub(super) fn turn(&mut self, forward: bool) -> bool {
         self.wheel = Wheel::default();
+        let start = self.visible_index();
         let next = if forward {
-            self.index + self.step()
+            start + self.step()
         } else {
-            self.index.saturating_sub(self.step())
+            start.saturating_sub(self.step())
         };
-        if next == self.index || next >= self.pages.len() {
+        if let Some(preview) = &mut self.preview {
+            preview.number = None;
+        }
+        if next == start || next >= self.pages.len() {
             return false;
         }
-        self.index = next;
-        self.target = None;
-        self.anchor = self.starts[next];
+        if let Some(preview) = &mut self.preview {
+            preview.offset = self.starts[next];
+        } else {
+            self.clear_undo();
+            self.index = next;
+            self.target = None;
+            self.anchor = self.starts[next];
+        }
         true
     }
 
@@ -483,6 +690,115 @@ impl Layout {
     }
 }
 
+fn preview_section<'a>(
+    sections: &'a [contents::Section],
+    starts: &[usize],
+    page: usize,
+) -> Option<&'a contents::Section> {
+    let start = starts[page];
+    let first = sections.partition_point(|s| s.offset < start);
+    // A few words carried over from a previous section should not give
+    // the entire new page the old heading. Never look into the next page.
+    sections
+        .get(first)
+        .filter(|s| {
+            s.offset - start <= 60 && starts.get(page + 1).is_none_or(|&end| s.offset < end)
+        })
+        .or_else(|| first.checked_sub(1).and_then(|i| sections.get(i)))
+}
+
+fn counter_width(count: usize, compact: bool, spread: bool) -> u16 {
+    let digit_width = (count.max(1).ilog10() as u16 + 1) * 10;
+    if compact {
+        40 + 2 * digit_width
+    } else if spread {
+        96 + 3 * digit_width
+    } else {
+        80 + 2 * digit_width
+    }
+}
+
+// Paint below the slider track. The slider keeps its normal hit area
+// and owns all pointer, keyboard and accessibility interactions.
+struct OriginMark(f32);
+
+impl canvas::Program<Msg, cosmic::Theme, cosmic::Renderer> for OriginMark {
+    type State = ();
+
+    fn draw(
+        &self,
+        _: &(),
+        renderer: &cosmic::Renderer,
+        theme: &cosmic::Theme,
+        bounds: Rectangle,
+        _: mouse::Cursor,
+    ) -> Vec<canvas::Geometry<cosmic::Renderer>> {
+        use cosmic::iced::Point;
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let half = (bounds.width / 2.).min(5.);
+        let x = (bounds.width * self.0).clamp(half, bounds.width - half);
+        let y = bounds.height / 2. + 6.;
+        let pin = canvas::Path::new(|path| {
+            path.move_to(Point::new(x, y));
+            path.line_to(Point::new(x + half, y + 7.));
+            path.line_to(Point::new(x - half, y + 7.));
+            path.close();
+        });
+        let accent: cosmic::iced::Color = theme.cosmic().accent_text_color().into();
+        frame.fill(&pin, accent);
+        vec![frame.into_geometry()]
+    }
+}
+
+fn preview_bar(layout: &Layout, compact: bool, label: String) -> Element<'static, Msg> {
+    let step = layout.step();
+    let last = layout.pages.len().saturating_sub(1) / step;
+    let selected = layout.visible_index() / step;
+    let from = layout.section_page(layout.anchor);
+    let mut bar = widget::Row::new()
+        .align_y(Alignment::Center)
+        .spacing(if compact { 8 } else { 16 })
+        .push(
+            button::text("Cancel")
+                .tooltip(format!("Return to page {from} (Esc)"))
+                .on_press(Msg::Back),
+        );
+    if let Some(origin) = layout.preview_origin() {
+        let slider = widget::slider(0..=last as u32, selected as u32, Msg::PreviewAt)
+            .height(32)
+            .name(format!("Preview pages, starting on page {from}"));
+        bar = bar.push(
+            Stack::new().push(slider).push_under(
+                canvas(OriginMark(origin))
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            ),
+        );
+    } else {
+        bar = bar.push(widget::space().width(Length::Fill));
+    }
+    if !compact {
+        // Changing the page number while dragging must not move the slider.
+        let counter = text::caption_heading(label).class(theme::Text::Accent);
+        bar = bar.push(widget::container(counter).center_x(counter_width(
+            layout.pages.len(),
+            false,
+            step == 2,
+        )));
+    }
+    let go = button::suggested(if compact { "Go" } else { "Go here" })
+        .tooltip("Read from this page (Enter)")
+        .on_press_maybe(
+            layout
+                .preview
+                .is_some_and(|p| p.invalid_number(layout.pages.len()).is_none())
+                .then_some(Msg::AcceptPage),
+        );
+    widget::container(widget::container(bar.push(go)).max_width(720))
+        .center_x(Length::Fill)
+        .into()
+}
+
 impl Reading {
     pub(super) fn page_view<'a>(
         &self,
@@ -514,11 +830,12 @@ impl Reading {
         let mut layout = self.pages.borrow_mut();
         layout.reflow(sheet, story, images);
         let count = layout.pages.len();
-        let start = layout.index;
+        let start = layout.visible_index();
         let end = (start + layout.step()).min(count);
         if let Some(index) = self.contents {
             return self.contents_view(story, index, Some(&layout));
         }
+        let finish = layout.finish(size.width);
         let mut row = widget::Row::new().spacing(GUTTER).height(Length::Fill);
         for (offset, page) in layout.pages[start..end].iter().enumerate() {
             let mut marks = self.marks(layout.starts[start + offset]);
@@ -567,6 +884,12 @@ impl Reading {
             if let Some(rows) = table {
                 body = body.push(rows);
             }
+            if finish == Some(Finish::AfterText) && start + offset + 1 == count {
+                body = body.push(
+                    widget::container(up_next::finished_reading(self.style.link()))
+                        .center_x(Length::Fill),
+                );
+            }
             // Also allow a scroll fallback for exceptionally short tiled
             // windows and fonts whose fallback glyphs exceed a line box.
             let paper = widget::container(
@@ -588,65 +911,58 @@ impl Reading {
             .push(sheets)
             .push_under(canvas(PageWheel).width(Length::Fill).height(Length::Fill));
         let compact = size.width < 500.;
-        let label = if compact {
-            format!("{} / {count}", start + 1)
-        } else if end > start + 1 {
-            format!("Pages {}–{} of {count}", start + 1, end)
-        } else {
-            format!("Page {} of {count}", start + 1)
-        };
-        let nav = widget::Row::new()
-            .align_y(Alignment::Center)
-            .spacing(if compact { 4 } else { 16 })
-            .push(
-                button::icon(icon::from_name("go-previous-symbolic"))
-                    .name("Previous page")
-                    .tooltip("Previous page")
-                    .on_press_maybe((start > 0).then_some(Msg::Previous)),
-            )
-            .push(text::heading(label))
-            .push(
-                button::icon(icon::from_name("go-next-symbolic"))
-                    .name("Next page")
-                    .tooltip("Next page")
-                    .on_press_maybe((end < count).then_some(Msg::Next)),
-            );
-        // Keep the page arrows in the same place on the last page. Repeated
-        // clicks or wheel events should never open another story.
-        let mut footer = widget::Row::new().align_y(Alignment::Center).spacing(8);
-        if size.width >= 660. {
-            footer = footer.push(widget::space().width(Length::Fill));
-        }
-        footer = footer.push(nav);
-        let nav = if end == count
-            && let Some(next) = next
-        {
-            footer.push(next.footer(article, !compact))
-        } else if self.book && size.width >= 660. && story.words >= 220 && count > 1 {
-            let left = (story.words * (count - start)).div_ceil(count * 220);
-            footer.push(
-                widget::container(text::caption(if end != count {
-                    format!("About {left} min left")
-                } else if end == start + 1 {
-                    "Last page".to_owned()
-                } else {
-                    "Last spread".to_owned()
-                }))
-                .align_right(Length::Fill),
-            )
-        } else {
-            footer.push(widget::space().width(Length::Fill))
-        };
-        let heading = if self.book && start > 0 && size.width >= 480. {
+        let heading = if let Some(preview) = layout.preview {
+            // Use the requested page even when it's on the right of a spread.
+            let page = page_at(&layout.starts, preview.offset);
+            let section = preview_section(&story.sections, &layout.starts, page);
+            let title = section.map_or(article.title.as_str(), |section| section.title.as_str());
+            if let Some(n) = preview.invalid_number(count) {
+                format!("Page {n} unavailable   ·   Choose 1–{count}")
+            } else if let Some(n) = preview.number {
+                format!("Go to page {n} of {count}   ·   {title}")
+            } else if compact {
+                format!("Preview   ·   {} / {count}   ·   {title}", start + 1)
+            } else {
+                format!("Preview   ·   {title}")
+            }
+        } else if self.book && start > 0 && size.width >= 480. {
             format!("{}   ·   {}", article.feed_name, article.title)
         } else if size.width < 480. {
             article.feed_name.clone()
         } else {
             format!("{}   ·   {}", article.feed_name, story.meta)
         };
-        let top = text::caption_heading(heading)
-            .class(theme::Text::Accent)
-            .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)));
+        let nav = self.page_footer(&layout, article, story, size.width, next);
+        let status: Element<'_, Msg> = if finish == Some(Finish::Header) {
+            up_next::finished_reading(theme::active().cosmic().accent_text_color().into())
+        } else {
+            let label = if layout.undo.is_some() {
+                format!("Jumped to page {}", layout.section_page(layout.anchor))
+            } else {
+                heading
+            };
+            text::caption_heading(label)
+                .class(theme::Text::Accent)
+                .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)))
+                .into()
+        };
+        let top: Element<'_, Msg> = if let Some(origin) = &layout.undo {
+            let from = layout.section_page(origin.anchor);
+            widget::Row::new()
+                .align_y(Alignment::Center)
+                .spacing(12)
+                .push(status)
+                .push(
+                    button::text("Undo")
+                        .leading_icon(icon::from_name("edit-undo-symbolic"))
+                        .padding([2, 6])
+                        .tooltip(format!("Return to page {from} (Ctrl+Z)"))
+                        .on_press(Msg::UndoJump(origin.id.clone())),
+                )
+                .into()
+        } else {
+            status
+        };
         widget::Column::new()
             .width(Length::Fill)
             .push(
@@ -668,6 +984,86 @@ impl Reading {
                     .center_y(48),
             )
             .into()
+    }
+
+    fn page_footer<'a>(
+        &self,
+        layout: &Layout,
+        article: &FullArticle,
+        story: &Story,
+        width: f32,
+        next: Option<UpNext<'a>>,
+    ) -> Element<'a, Msg> {
+        let count = layout.pages.len();
+        let start = layout.visible_index();
+        let end = (start + layout.step()).min(count);
+        let compact = width < 500.;
+        let label = if compact {
+            format!("{} / {count}", start + 1)
+        } else if end > start + 1 {
+            format!("Pages {}–{} of {count}", start + 1, end)
+        } else {
+            format!("Page {} of {count}", start + 1)
+        };
+        if layout.previewing() {
+            return preview_bar(layout, compact, label);
+        }
+        let counter: Element<'_, Msg> = if layout.can_preview() {
+            button::text(label)
+                .padding([4, 8])
+                .tooltip("Press G to preview, then type a page number")
+                .on_press(Msg::PagePreview)
+                .into()
+        } else {
+            text::heading(label).into()
+        };
+        let nav = widget::Row::new()
+            .align_y(Alignment::Center)
+            .spacing(if compact { 4 } else { 16 })
+            .push(
+                button::icon(icon::from_name("go-previous-symbolic"))
+                    .name("Previous page")
+                    .tooltip("Previous page")
+                    .on_press_maybe((start > 0).then_some(Msg::Previous)),
+            )
+            // Reserve the widest label so neither arrow moves when a digit
+            // is added or the final spread contains just one page.
+            .push(widget::container(counter).center_x(counter_width(
+                count,
+                compact,
+                layout.step() == 2,
+            )))
+            .push(
+                button::icon(icon::from_name("go-next-symbolic"))
+                    .name("Next page")
+                    .tooltip("Next page")
+                    .on_press_maybe((end < count).then_some(Msg::Next)),
+            );
+        // Keep the page arrows in the same place on the last page. Repeated
+        // clicks or wheel events should never open another story.
+        let mut footer = widget::Row::new().align_y(Alignment::Center).spacing(8);
+        if layout.finish(width) == Some(Finish::Footer) {
+            let mark =
+                up_next::finished_reading(theme::active().cosmic().accent_text_color().into());
+            footer = footer.push(widget::container(mark).width(Length::Fill));
+        } else if width >= 660. {
+            footer = footer.push(widget::space().width(Length::Fill));
+        }
+        footer = footer.push(nav);
+        let footer = if end == count
+            && let Some(next) = next
+        {
+            footer.push(next.footer(article, !compact))
+        } else if self.book && width >= 660. && story.words >= 220 && end < count {
+            let left = (story.words * (count - start)).div_ceil(count * 220);
+            footer.push(
+                widget::container(text::caption(format!("About {left} min left")))
+                    .align_right(Length::Fill),
+            )
+        } else {
+            footer.push(widget::space().width(Length::Fill))
+        };
+        footer.into()
     }
 }
 
@@ -839,6 +1235,300 @@ mod tests {
         assert_eq!(layout.index, 2);
         layout.wheel_at(swipe(20.), later);
         assert_eq!(layout.index, 1);
+    }
+
+    #[test]
+    fn undo_recovers_exact_scroll_target_after_reflow_into_spreads() {
+        let mut layout = five_pages(false);
+        layout.starts = vec![0, 100, 200, 300, 400];
+        layout.seek(0.33, Some(137));
+        layout.locate_anchor();
+        layout.start_preview();
+        layout.preview_edge(true);
+        assert_eq!(layout.preview_origin(), Some(0.25));
+        let Effect::OfferJumpUndo(id) = layout.end_preview(true) else {
+            panic!()
+        };
+        assert_eq!(layout.position(), 1.);
+        layout.starts = vec![0, 45, 90, 170, 250];
+        layout.sheet.as_mut().unwrap().spread = true;
+        layout.locate_anchor();
+        layout.finish_undo(&id, true);
+        assert_eq!(layout.index, 2);
+        assert_eq!(layout.saved_anchor(), Some(137));
+        assert_eq!(layout.position(), 0.33);
+        assert!(layout.undo_id().is_none());
+    }
+
+    #[test]
+    fn stale_undo_or_expiry_cannot_change_a_later_jump_or_page_turn() {
+        let mut layout = five_pages(false);
+        let Effect::OfferJumpUndo(first) = layout.jump_with_undo(2) else {
+            panic!()
+        };
+        let Effect::OfferJumpUndo(second) = layout.jump_with_undo(3) else {
+            panic!()
+        };
+        layout.finish_undo(&first, false);
+        layout.finish_undo(&first, true);
+        assert_eq!(layout.index, 3);
+        assert_eq!(layout.undo_id(), Some(second.clone()));
+        layout.finish_undo(&second, false);
+        layout.finish_undo(&second, true);
+        assert_eq!(layout.index, 3);
+        assert!(layout.undo_id().is_none());
+        let Effect::OfferJumpUndo(id) = layout.jump_with_undo(0) else {
+            panic!()
+        };
+        layout.turn(true);
+        layout.finish_undo(&id, true);
+        assert_eq!(layout.index, 1);
+        assert!(layout.undo_id().is_none());
+    }
+
+    #[test]
+    fn marker_tracks_the_saved_spread_and_preview_never_announces_completion() {
+        let mut layout = five_pages(true);
+        assert_eq!(layout.preview_origin(), Some(0.));
+        layout.jump(3);
+        assert_eq!(layout.finish(900.), None);
+        layout.start_preview();
+        layout.preview_edge(true);
+        assert_eq!(layout.preview_origin(), Some(0.5));
+        assert_eq!(layout.finish(900.), None);
+        layout.end_preview(true);
+        assert_eq!(layout.finish(900.), Some(Finish::Footer));
+        assert_eq!(layout.finish(420.), Some(Finish::Header));
+        layout.start_preview();
+        assert_eq!(layout.preview_origin(), Some(1.));
+        assert_eq!(layout.finish(420.), None);
+        layout.preview_edge(false);
+        assert_eq!(layout.preview_origin(), Some(1.));
+        layout.end_preview(false);
+        layout.turn(false);
+        assert_eq!(layout.finish(900.), None);
+        layout.pages.pop();
+        layout.starts.pop();
+        assert_eq!(layout.finish(900.), Some(Finish::Footer));
+        layout.jump(0);
+        layout.pages.truncate(2);
+        layout.starts.truncate(2);
+        assert_eq!(layout.finish(900.), Some(Finish::AfterText));
+        assert_eq!(layout.preview_origin(), None);
+    }
+
+    #[test]
+    fn undo_is_scoped_to_the_reading_session_and_requires_a_real_jump() {
+        let mut reader = Reading::default();
+        reader.open(crate::reading::tests::article());
+        reader.update(Msg::Pages);
+        *reader.pages.get_mut() = five_pages(false);
+        reader.update(Msg::PagePreview);
+        assert!(matches!(reader.update(Msg::AcceptPage), Effect::None));
+        assert!(reader.jump_undo_id().is_none());
+        reader.update(Msg::PagePreview);
+        reader.update(Msg::PreviewAt(2));
+        let Effect::OfferJumpUndo(id) = reader.update(Msg::AcceptPage) else {
+            panic!()
+        };
+        reader.update(Msg::UndoJump(id));
+        assert_eq!(reader.pages.borrow().index, 0);
+        reader.update(Msg::PagePreview);
+        reader.update(Msg::PreviewEdge(true));
+        let Effect::OfferJumpUndo(id) = reader.update(Msg::AcceptPage) else {
+            panic!()
+        };
+        reader.leave_reader();
+        reader.update(Msg::UndoJump(id));
+        assert_eq!(reader.pages.borrow().index, 4);
+        assert!(reader.jump_undo_id().is_none());
+    }
+
+    #[test]
+    fn invalid_page_never_commits_and_backspace_corrects_the_number() {
+        let mut layout = five_pages(false);
+        layout.pages.resize(15, page("a"));
+        layout.starts = (0..15).collect();
+        layout.start_preview();
+        for digit in [1, 2, 9] {
+            layout.preview_digit(Some(digit));
+        }
+        layout.end_preview(true);
+        assert!(layout.previewing());
+        assert_eq!(layout.saved_anchor(), Some(0));
+        assert_eq!(layout.preview.unwrap().invalid_number(15), Some(129));
+        layout.preview_digit(None);
+        assert_eq!(layout.visible_index(), 11);
+        layout.end_preview(true);
+        assert!(!layout.previewing());
+        assert_eq!(layout.saved_anchor(), Some(11));
+        layout.preview_digit(Some(1));
+        assert_eq!(layout.visible_index(), 11);
+    }
+
+    #[test]
+    fn typed_right_page_on_current_spread_keeps_its_own_anchor() {
+        let mut layout = five_pages(true);
+        layout.starts = vec![0, 30, 70, 120, 140];
+        layout.start_preview();
+        layout.preview_digit(Some(2));
+        assert_eq!(layout.visible_index(), 0);
+        layout.end_preview(true);
+        assert_eq!(layout.saved_anchor(), Some(30));
+        layout.start_preview();
+        layout.preview_digit(Some(0));
+        layout.end_preview(true);
+        assert!(layout.previewing());
+        layout.preview_edge(true);
+        assert_eq!(layout.preview.unwrap().number, None);
+        layout.end_preview(false);
+        assert_eq!(layout.saved_anchor(), Some(30));
+        layout.sheet.as_mut().unwrap().spread = false;
+        layout.jump(layout.anchor);
+        assert_eq!(layout.visible_index(), 1);
+    }
+
+    #[test]
+    fn preview_heading_follows_a_short_carryover_but_stays_on_target_page() {
+        let doc = feedlizard_reader::parse_feed_html(
+            "<h1>News</h1><p>Headlines</p><h2>Local</h2><p>Ten</p><h2>World</h2>",
+            None,
+        )
+        .unwrap();
+        let headings = sections(&doc);
+        let starts = [0, 10, 21];
+        assert_eq!(
+            preview_section(&headings, &starts, 0).unwrap().title,
+            "News"
+        );
+        assert_eq!(
+            preview_section(&headings, &starts, 1).unwrap().title,
+            "Local"
+        );
+        assert_eq!(
+            preview_section(&headings, &starts, 2).unwrap().title,
+            "World"
+        );
+        assert_eq!(
+            preview_section(&headings, &[0, 10, 13], 1).unwrap().title,
+            "News"
+        );
+    }
+
+    #[test]
+    fn skimming_preserves_exact_scroll_target_until_a_different_page_is_accepted() {
+        let mut layout = five_pages(false);
+        layout.starts = vec![0, 100, 200, 300, 400];
+        layout.jump(137);
+        layout.seek(0.33, Some(137));
+        layout.start_preview();
+        layout.preview_edge(true);
+        assert_eq!(layout.visible_index(), 4);
+        assert!(!layout.turn(true));
+        layout.wheel_at(ScrollDelta::Lines { x: 0., y: 1. }, Instant::now());
+        assert_eq!(layout.visible_index(), 3);
+        assert_eq!(layout.position(), 0.33);
+        assert_eq!(layout.saved_anchor(), Some(137));
+        layout.end_preview(false);
+        assert_eq!(layout.visible_index(), 1);
+        layout.start_preview();
+        layout.preview_edge(false);
+        layout.preview_spread(1);
+        layout.end_preview(true);
+        assert_eq!(layout.position(), 0.33);
+        assert_eq!(layout.saved_anchor(), Some(137));
+        assert_eq!(layout.turned_anchor(), None);
+    }
+
+    #[test]
+    fn preview_follows_text_through_a_change_to_spreads() {
+        let mut layout = five_pages(false);
+        layout.starts = vec![0, 100, 200, 300, 400];
+        layout.start_preview();
+        layout.preview_spread(3);
+        layout.sheet.as_mut().unwrap().spread = true;
+        layout.starts = vec![0, 120, 250, 390, 510];
+        assert_eq!(layout.visible_index(), 2);
+        assert_eq!(layout.saved_anchor(), Some(0));
+        layout.end_preview(true);
+        assert_eq!(layout.index, 2);
+        assert_eq!(layout.saved_anchor(), Some(300));
+        layout.start_preview();
+        layout.preview_edge(true);
+        layout.preview_spread(usize::MAX);
+        assert_eq!(layout.visible_index(), 4);
+        layout.end_preview(true);
+        assert_eq!(layout.position(), 1.);
+        assert_eq!(layout.saved_anchor(), Some(510));
+    }
+
+    #[test]
+    fn a_single_spread_or_a_stale_slider_message_cannot_start_a_preview() {
+        for spread in [true, false] {
+            let mut layout = five_pages(spread);
+            layout.preview_spread(1);
+            assert!(!layout.previewing());
+            layout.pages.truncate(layout.step());
+            layout.starts.truncate(layout.step());
+            layout.start_preview();
+            assert!(!layout.previewing());
+        }
+    }
+
+    #[test]
+    fn returning_to_the_library_cancels_preview_and_ignores_late_navigation() {
+        let mut reader = Reading::default();
+        reader.open(crate::reading::tests::article());
+        reader.update(Msg::Pages);
+        *reader.pages.get_mut() = five_pages(false);
+        reader.update(Msg::Next);
+        let before = reader.position();
+
+        reader.update(Msg::PagePreview);
+        reader.update(Msg::PreviewEdge(true));
+        assert_eq!(reader.pages.borrow().visible_index(), 4);
+        reader.leave_reader();
+        reader.update(Msg::PreviewAt(2));
+        reader.update(Msg::AcceptPage);
+        assert!(!reader.previewing());
+        assert_eq!(reader.pages.borrow().visible_index(), 1);
+        assert_eq!(reader.position(), before);
+
+        reader.update(Msg::Find);
+        reader.update(Msg::FindText("summary".into()));
+        reader.leave_reader();
+        reader.update(Msg::FindReady("summary".into()));
+        assert!(!reader.finding());
+        assert_eq!(reader.position(), before);
+    }
+
+    #[test]
+    fn preview_and_find_are_exclusive_and_escape_stays_in_book_view() {
+        let mut reader = Reading::default();
+        reader.open(crate::reading::tests::article());
+        reader.update(Msg::Book);
+        *reader.pages.get_mut() = five_pages(true);
+        let before = reader.position();
+        reader.update(Msg::Find);
+        assert!(reader.finding());
+        reader.update(Msg::PagePreview);
+        assert!(!reader.finding());
+        assert!(reader.previewing());
+        reader.update(Msg::PreviewEdge(true));
+        assert_eq!(reader.position(), before);
+        reader.update(Msg::Back);
+        assert!(reader.book);
+        assert!(!reader.previewing());
+        assert_eq!(reader.position(), before);
+        reader.update(Msg::PagePreview);
+        reader.update(Msg::Next);
+        reader.update(Msg::AcceptPage);
+        assert_eq!(reader.position().1.anchor, Some(2));
+        reader.update(Msg::PagePreview);
+        reader.update(Msg::Previous);
+        reader.update(Msg::Find);
+        assert!(!reader.previewing());
+        assert_eq!(reader.position().1.anchor, Some(2));
     }
 
     #[test]

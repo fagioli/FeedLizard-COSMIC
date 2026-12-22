@@ -15,7 +15,8 @@ and a separate panic when an exit arrives during window creation.
 - `src/platform_specific/wayland/mod.rs` keeps the worker and its sender
   together and releases the display handle last.
 - `src/lib.rs` checks for exit on each poll. A nested window callback can
-  finish the instance before its caller resumes.
+  finish the instance before its caller resumes. Event loop creation returns
+  an error if the display is unavailable so the reader can exit cleanly.
 
 When updating libcosmic, check these fixes against the new Iced revision.
 Once upstream covers these cases, remove this directory, the Cargo patch and

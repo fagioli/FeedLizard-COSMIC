@@ -88,8 +88,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             dimension("FEEDLIZARD_WINDOW_HEIGHT", 830.),
         ))
         .size_limits(Limits::NONE.min_width(340.).min_height(320.));
-    app::run::<FeedLizard>(settings, (preferences, launches))?;
-    Ok(())
+    match app::run::<FeedLizard>(settings, (preferences, launches)) {
+        Ok(()) => Ok(()),
+        Err(iced::Error::EventLoop(cause)) => Err(format!(
+            "FeedLizard couldn't connect to the display. Check your Wayland or X11 session and try again. {cause}"
+        )
+        .into()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 struct FeedLizard {
@@ -477,7 +483,7 @@ impl cosmic::Application for FeedLizard {
                 self.media
                     .change_layout(self.magazine(), &self.library.items, &self.network);
                 self.search_focused = false;
-                self.reading.close_find();
+                self.reading.leave_reader();
                 self.show_reader = false;
                 let place = self
                     .library
@@ -520,7 +526,7 @@ impl cosmic::Application for FeedLizard {
             Message::Focus(focused) => {
                 self.search_focused = focused;
                 if focused {
-                    self.reading.close_find();
+                    self.reading.leave_reader();
                 }
             }
             Message::FocusActivity => {
@@ -608,7 +614,7 @@ impl cosmic::Application for FeedLizard {
                 // A click on a match arrow or the field's own clear button
                 // blurs the input. Keep typing in Find after either action.
                 let opening_photo = matches!(msg, Read::Photo(_));
-                if opening_photo {
+                if opening_photo || matches!(msg, Read::PagePreview) {
                     self.library.cancel_open();
                     self.search_focused = false;
                     self.show_reader = true;
@@ -833,6 +839,12 @@ impl FeedLizard {
         }
         match effect {
             Effect::None => (),
+            Effect::OfferJumpUndo(id) => {
+                return Task::perform(
+                    async { tokio::time::sleep(Duration::from_secs(10)).await },
+                    move |_| Action::App(Message::Read(Read::ExpireJump(id))),
+                );
+            }
             Effect::WaitForFind(query) => {
                 return Task::perform(
                     async { tokio::time::sleep(Duration::from_millis(110)).await },

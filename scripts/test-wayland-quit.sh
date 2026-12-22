@@ -20,6 +20,15 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
+# An unavailable socket during desktop startup must produce a clean error,
+# then release the single-instance name so a normal launch still works.
+status=0
+output=$(timeout 15 env -u WAYLAND_SOCKET WAYLAND_DISPLAY="$XDG_STATE_HOME/missing" "$reader" 2>&1) || status=$?
+if [[ $status != 1 || $output != *"Wayland or X11 session"* || $output == *"panicked at"* ]]; then
+    printf 'Unexpected launch result for a missing display (exit %s)\n%s\n' "$status" "$output" >&2
+    exit 1
+fi
+echo "Missing Wayland display handled cleanly"
 # Alternate quitting as soon as the launcher is live with closing a
 # configured surface. The latter exercises the compositor's window effects.
 for round in {1..6}; do

@@ -775,6 +775,10 @@ pub enum Shortcut {
     Help,
     SaveImage,
     Contents,
+    PagePreview,
+    UndoJump,
+    PreviewEdge(bool),
+    PreviewDigit(Option<u8>),
     FocusMode,
     Book,
     Zoom(i16),
@@ -858,6 +862,7 @@ fn binding(key: Key<&str>, mods: Modifiers) -> Option<Shortcut> {
     Some(if mods.control() {
         match key {
             Key::Character("q") => Quit,
+            Key::Character("z") if !mods.shift() => UndoJump,
             Key::Character("s") => SaveImage,
             Key::Character("r") => Refresh,
             Key::Character("f" | "F") if mods.shift() => Filters,
@@ -902,6 +907,13 @@ fn binding(key: Key<&str>, mods: Modifiers) -> Option<Shortcut> {
             Key::Character("v") => Layout,
             Key::Character("f") => FullText,
             Key::Character("c") => Contents,
+            Key::Character("g") => PagePreview,
+            Key::Character(s) if matches!(s.as_bytes(), [b'0'..=b'9']) => {
+                PreviewDigit(Some(s.as_bytes()[0] - b'0'))
+            }
+            Key::Named(Named::Backspace) => PreviewDigit(None),
+            Key::Named(Named::Home) => PreviewEdge(false),
+            Key::Named(Named::End) => PreviewEdge(true),
             Key::Character("o") => Original,
             Key::Character("r") => Refresh,
             Key::Character("/") => Search,
@@ -925,7 +937,7 @@ impl FeedLizard {
             self.core.nav_bar_set_toggled(false);
         }
         self.library.cancel_open();
-        self.reading.close_find();
+        self.reading.leave_reader();
         self.show_reader = false;
         self.search_focused = true;
         widget::text_input::focus(self.search_id.clone())
@@ -1018,6 +1030,18 @@ impl FeedLizard {
                 S::Down | S::Next => return self.read(Read::Down),
                 S::Escape | S::Contents => return self.read(Read::Back),
                 S::Quit => return self.update(Message::Quit),
+                _ => return Task::none(),
+            }
+        }
+        if reader_focused && !self.search_focused && !navigation_only && self.reading.previewing() {
+            match key {
+                S::Open => return self.read(Read::AcceptPage),
+                S::Escape | S::PagePreview => return self.read(Read::Back),
+                S::PreviewEdge(last) => return self.read(Read::PreviewEdge(last)),
+                S::PreviewDigit(digit) => return self.read(Read::PreviewDigit(digit)),
+                S::Up | S::Previous => return self.read(Read::Previous),
+                S::Down | S::Next => return self.read(Read::Next),
+                S::Zoom(_) | S::Book | S::Find | S::Quit | S::Help => (),
                 _ => return Task::none(),
             }
         }
@@ -1167,6 +1191,18 @@ impl FeedLizard {
             S::Original => Message::Read(Read::Original),
             S::Copy => Message::Read(Read::Copy),
             S::FullText => Message::Read(Read::FullText),
+            S::UndoJump => {
+                if reader_focused && let Some(id) = self.reading.jump_undo_id() {
+                    return self.read(Read::UndoJump(id));
+                }
+                return Task::none();
+            }
+            S::PagePreview
+                if reader_focused && !navigation_only && self.reading.can_preview_pages() =>
+            {
+                Message::Read(Read::PagePreview)
+            }
+            S::PreviewDigit(_) | S::PreviewEdge(_) | S::PagePreview => return Task::none(),
             S::Contents => Message::Read(Read::Contents),
             S::FocusMode => return Task::none(),
             S::Book => Message::Read(Read::Book),
@@ -1242,6 +1278,50 @@ mod tests {
         ] {
             assert!(!targets_hidden_reader(&message, true, false));
         }
+    }
+
+    #[test]
+    fn preview_shortcuts_preserve_find_next_and_previous() {
+        assert_eq!(
+            binding(Key::Character("2"), Modifiers::empty()),
+            Some(Shortcut::PreviewDigit(Some(2)))
+        );
+        assert_eq!(
+            binding(Key::Named(Named::Backspace), Modifiers::empty()),
+            Some(Shortcut::PreviewDigit(None))
+        );
+        assert_eq!(
+            binding(Key::Character("2"), Modifiers::CTRL),
+            Some(Shortcut::Library)
+        );
+        assert_eq!(binding(Key::Character("٢"), Modifiers::empty()), None);
+        assert_eq!(
+            binding(Key::Character("z"), Modifiers::CTRL),
+            Some(Shortcut::UndoJump)
+        );
+        assert_eq!(binding(Key::Character("z"), Modifiers::empty()), None);
+        assert_eq!(
+            binding(Key::Character("z"), Modifiers::CTRL | Modifiers::SHIFT),
+            None
+        );
+        assert_eq!(
+            binding(Key::Character("g"), Modifiers::empty()),
+            Some(Shortcut::PagePreview)
+        );
+        for (key, last) in [(Named::Home, false), (Named::End, true)] {
+            assert_eq!(
+                binding(Key::Named(key), Modifiers::empty()),
+                Some(Shortcut::PreviewEdge(last))
+            );
+        }
+        assert_eq!(
+            binding(Key::Character("g"), Modifiers::CTRL),
+            Some(Shortcut::FindStep(true))
+        );
+        assert_eq!(
+            binding(Key::Character("G"), Modifiers::CTRL | Modifiers::SHIFT),
+            Some(Shortcut::FindStep(false))
+        );
     }
 
     #[test]

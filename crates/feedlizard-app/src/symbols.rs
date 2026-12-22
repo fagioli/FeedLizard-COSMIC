@@ -5,6 +5,7 @@ use cosmic::widget::icon::{self, Handle};
 
 pub fn symbol(name: &'static str) -> Handle {
     let bytes: &'static [u8] = match name {
+        "finished-symbolic" => include_bytes!("../../../data/icons/finished.svg"),
         "starred-symbolic" => include_bytes!("../../../data/icons/star.svg"),
         "non-starred-symbolic" => include_bytes!("../../../data/icons/star-outline.svg"),
         "filters-symbolic" => include_bytes!("../../../data/icons/filters.svg"),

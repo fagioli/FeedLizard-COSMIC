@@ -13,6 +13,22 @@ pub enum UpNext<'a> {
     End,
 }
 
+pub(super) fn finished_reading(accent: cosmic::iced::Color) -> Element<'static, Msg> {
+    let check = widget::icon(crate::symbols::symbol("finished-symbolic"))
+        .size(17)
+        .class(theme::Svg::custom(move |_| {
+            cosmic::iced::widget::svg::Style {
+                color: Some(accent),
+            }
+        }));
+    widget::Row::new()
+        .align_y(Alignment::Center)
+        .spacing(6)
+        .push(check)
+        .push(text::caption_heading("Finished reading").class(theme::Text::Color(accent)))
+        .into()
+}
+
 fn limit(lines: usize) -> Ellipsize {
     Ellipsize::End(EllipsizeHeightLimit::Lines(lines))
 }

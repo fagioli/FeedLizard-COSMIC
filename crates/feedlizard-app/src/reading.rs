@@ -51,6 +51,13 @@ pub enum Msg {
     FullText,
     Tools,
     FocusMode,
+    PagePreview,
+    PreviewAt(u32),
+    PreviewDigit(Option<u8>),
+    PreviewEdge(bool),
+    AcceptPage,
+    UndoJump(widget::Id),
+    ExpireJump(widget::Id),
     Contents,
     Find,
     FindText(String),
@@ -89,6 +96,7 @@ pub enum Effect {
     RevealSection(usize),
     FocusFind,
     WaitForFind(String),
+    OfferJumpUndo(widget::Id),
     LocateHeading,
     SaveZoom(u16),
     Preferences,
@@ -433,6 +441,7 @@ impl Reading {
             && self.last_active.elapsed().as_secs() >= 4
             && !self.tools
             && !self.finding()
+            && !self.previewing()
             && self.contents.is_none()
         {
             self.hidden = true;
@@ -480,10 +489,47 @@ impl Reading {
     pub fn image_to_save(&self) -> Option<photo::Photo> {
         self.photo.clone()
     }
+    /// The article can remain visible after keyboard focus moves to the list.
+    /// Dismiss transient navigation before its shortcuts stop being routed here.
+    pub fn leave_reader(&mut self) {
+        self.pages.get_mut().clear_undo();
+        self.close_find();
+        if self.previewing() {
+            self.pages.get_mut().end_preview(false);
+            self.focus_activity();
+        }
+    }
+
+    pub fn jump_undo_id(&self) -> Option<widget::Id> {
+        self.pages.borrow().undo_id()
+    }
+
+    pub fn can_preview_pages(&self) -> bool {
+        self.paged && self.pages.borrow().can_preview()
+    }
+    pub fn previewing(&self) -> bool {
+        self.pages.borrow().previewing()
+    }
     pub fn viewing_image(&self) -> bool {
         self.photo.is_some()
     }
     pub fn update(&mut self, msg: Msg) -> Effect {
+        if let Msg::ExpireJump(id) = msg {
+            self.pages.get_mut().finish_undo(&id, false);
+            return Effect::None;
+        }
+        if matches!(
+            msg,
+            Msg::Book
+                | Msg::Back
+                | Msg::Scroll
+                | Msg::Contents
+                | Msg::Find
+                | Msg::FullText
+                | Msg::Photo(_)
+        ) {
+            self.pages.get_mut().clear_undo();
+        }
         if let Msg::Photo(image) = msg {
             self.photo = Some(image);
             self.focus_activity();
@@ -505,15 +551,40 @@ impl Reading {
             }
             return Effect::None;
         }
+        if self.previewing() {
+            match msg {
+                Msg::PagePreview | Msg::Back | Msg::AcceptPage => {
+                    let effect = self
+                        .pages
+                        .get_mut()
+                        .end_preview(matches!(msg, Msg::AcceptPage));
+                    self.focus_activity();
+                    return effect;
+                }
+                Msg::Book
+                | Msg::Pages
+                | Msg::Scroll
+                | Msg::Contents
+                | Msg::Find
+                | Msg::Tools
+                | Msg::FullText => {
+                    self.pages.get_mut().end_preview(false);
+                }
+                _ => {}
+            }
+        }
         if self.finding() {
             match msg {
                 Msg::Back => {
                     self.close_find();
                     return Effect::None;
                 }
-                Msg::Book | Msg::Pages | Msg::Scroll | Msg::Contents | Msg::Tools => {
-                    self.close_find()
-                }
+                Msg::Book
+                | Msg::Pages
+                | Msg::Scroll
+                | Msg::Contents
+                | Msg::Tools
+                | Msg::PagePreview => self.close_find(),
                 _ => {}
             }
         }
@@ -537,6 +608,30 @@ impl Reading {
             Msg::FocusMode => {
                 self.focus_mode = !self.focus_mode;
                 self.focus_activity();
+                Effect::None
+            }
+            Msg::PagePreview if self.can_preview_pages() && self.contents.is_none() => {
+                self.pages.get_mut().start_preview();
+                if self.previewing() {
+                    self.focus_activity();
+                }
+                Effect::None
+            }
+            Msg::UndoJump(id) if self.paged => {
+                self.pages.get_mut().finish_undo(&id, true);
+                self.focus_activity();
+                Effect::None
+            }
+            Msg::PreviewDigit(digit) => {
+                self.pages.get_mut().preview_digit(digit);
+                Effect::None
+            }
+            Msg::PreviewAt(spread) => {
+                self.pages.get_mut().preview_spread(spread as usize);
+                Effect::None
+            }
+            Msg::PreviewEdge(last) => {
+                self.pages.get_mut().preview_edge(last);
                 Effect::None
             }
             Msg::Find => self.open_find(),
@@ -1056,6 +1151,9 @@ impl Reading {
         if let Some(rows) = table {
             body = body.push(rows);
         }
+        body = body.push(
+            widget::container(up_next::finished_reading(self.style.link())).center_x(Length::Fill),
+        );
         if article.url.as_ref().is_some_and(|u| web_url(u)) {
             body = body.push(
                 widget::Row::new()
@@ -1484,7 +1582,7 @@ mod tests {
         }
     }
 
-    fn article() -> FullArticle {
+    pub(super) fn article() -> FullArticle {
         FullArticle {
             stable_id: "sample".into(),
             feed_stable_id: "digest".into(),

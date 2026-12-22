@@ -81,6 +81,23 @@ window to use a single pane. Switch between **Scroll** and **Pages**, or open
 the space available. Change the text size from 80% to 160% and choose the system,
 light or dark appearance in **Preferences**.
 
+### Preview pages (unreleased)
+
+In **Pages** or **Book View**, click the page number or press **G** to skim
+a long article. Drag the slider, use the arrow keys, or type a page number.
+For example, press **G**, type **12**, then press **Enter** to read page 12.
+Use **Backspace** to correct a number. **Home** and **End** preview the first
+and last pages. The heading shows the current section when available.
+
+A small triangle under the slider marks where you started. Press **Enter**
+to read from the preview or **Esc** to return to your original passage.
+Skimming leaves your saved position alone until you confirm a jump.
+After jumping to a page or section, click **Undo** or press **Ctrl+Z**
+within ten seconds to go back, before turning another page.
+
+A **Finished reading** check marks the end of the article. If another story
+is available, choose it or press **J** when you’re ready to open it.
+
 ### New in 1.1 Beta 2
 
 Beta 2 uses **schema 11**. Before upgrading an existing
@@ -217,6 +234,8 @@ neighboring article directly.
 | O / Ctrl+Shift+C | Open the original in your browser or copy its link |
 | F11 | Toggle Book View |
 | ← / → | Turn pages in Pages or Book View |
+| G | Preview pages or type a page number, then Enter to jump or Esc to cancel (unreleased) |
+| Ctrl+Z | Undo a recent jump in Pages or Book View (unreleased) |
 | Ctrl+Plus / Ctrl+Minus / Ctrl+0 | Enlarge, reduce or reset article text |
 | / | Search all articles |
 | Ctrl+F | Search the library, or find text in the open article (1.1 Beta 2) |
