@@ -32,6 +32,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.1.0-beta.4" date="2026-12-22" type="development">
+      <description>
+        <p>Drag the edge of a page in Pages or Book View. Pull the page back before releasing to keep your place, or use the arrow keys to turn pages.</p>
+        <p>Choose Lightweight, Realistic or Instant page turns in Reading preferences. FeedLizard switches to instant turns when the desktop reports reduced motion.</p>
+        <p>This beta keeps the library format used by 1.1 Beta 2 and Beta 3.</p>
+      </description>
+    </release>
     <release version="1.1.0-beta.3" date="2026-12-21" type="development">
       <description>
         <p>Press G to preview pages or type a page number. A marker shows where you started. Undo a jump to return to the same passage after resizing the window.</p>

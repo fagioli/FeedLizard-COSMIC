@@ -31,11 +31,28 @@ impl Density {
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageTurn {
+    #[default]
+    Lightweight,
+    Realistic,
+    Instant,
+}
+
+impl PageTurn {
+    pub const ALL: [Self; 3] = [Self::Lightweight, Self::Realistic, Self::Instant];
+
+    pub(super) fn effective(self, reduced_motion: bool) -> Self {
+        if reduced_motion { Self::Instant } else { self }
+    }
+}
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReaderStyle {
     pub serif: bool,
     pub sepia: bool,
     pub spacing: Density,
     pub margins: Density,
+    pub turn: PageTurn,
 }
 
 // Some font databases map the generic Serif to a missing family. Choose
@@ -77,16 +94,27 @@ impl ReaderStyle {
             sepia: fields.next() == Some("sepia"),
             spacing: Density::parse(fields.next().unwrap_or_default()),
             margins: Density::parse(fields.next().unwrap_or_default()),
+            turn: match fields.next() {
+                Some("realistic") => PageTurn::Realistic,
+                Some("instant") => PageTurn::Instant,
+                _ => PageTurn::Lightweight,
+            },
         }
     }
 
     pub fn encode(self) -> String {
         format!(
-            "{} {} {} {}",
+            "{} {} {} {}{}",
             if self.serif { "serif" } else { "sans" },
             if self.sepia { "sepia" } else { "system" },
             self.spacing.name(),
-            self.margins.name()
+            self.margins.name(),
+            // Leave existing profiles byte-for-byte unchanged at the default.
+            match self.turn {
+                PageTurn::Lightweight => "",
+                PageTurn::Realistic => " realistic",
+                PageTurn::Instant => " instant",
+            }
         )
     }
 
@@ -147,6 +175,13 @@ mod tests {
         assert_eq!(ReaderStyle::parse("broken ??? wrong invalid"), regular);
         let wide = ReaderStyle::parse("serif sepia relaxed relaxed");
         assert_eq!(ReaderStyle::parse(&wide.encode()), wide);
+        assert_eq!(wide.turn, PageTurn::Lightweight);
+        for turn in PageTurn::ALL {
+            let style = ReaderStyle { turn, ..wide };
+            assert_eq!(ReaderStyle::parse(&style.encode()), style);
+            assert_eq!(turn.effective(true), PageTurn::Instant);
+            assert_eq!(turn.effective(false), turn);
+        }
         assert!(wide.margin(340.) > regular.margin(340.));
         assert!(wide.max_width() < regular.max_width());
     }

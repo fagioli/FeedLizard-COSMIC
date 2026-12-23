@@ -241,8 +241,8 @@ when you upgrade. Each format has its own library.
 If you set `FEEDLIZARD_DB_PATH`, back up that file and any accompanying
 `-wal` and `-shm` files instead.
 
-**FeedLizard 1.1 Beta 2 and Beta 3 use schema 11.** No database migration
-is needed between these two builds. This version of the schema records up to 500 recent
+**FeedLizard 1.1 Betas 2 through 4 use schema 11.** No database migration
+is needed between these builds. This version of the schema records up to 500 recent
 articles and the last reading session in the local library. Before changing
 an existing database, FeedLizard uses the SQLite backup API and checks
 the integrity and version of the copy. The sibling file is named

@@ -16,7 +16,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "1.1.0-beta.3"
+version = "1.1.0-beta.4"
 
 # Keep the borrowed Wayland display alive through worker shutdown.
 # See vendor/iced_winit/FEEDLIZARD.md and pop-os/libcosmic#1490.
@@ -27,9 +27,33 @@ iced_winit = { path = "vendor/iced_winit" }
 # interval on a virtual desktop. Keep application code easy to debug.
 [profile.dev.package.tiny-skia]
 opt-level = 3
+# Match release arithmetic in the software rasterizer's pixel loops.
+# Keep checks on in FeedLizard itself and throughout the test suite.
+overflow-checks = false
+
+[profile.test.package.tiny-skia]
+overflow-checks = true
 
 [profile.dev.package.iced_tiny_skia]
 opt-level = 2
 
+# The page curl shades pixels on the CPU, including on virtual desktops.
+[profile.dev.package.feedlizard-image]
+opt-level = 3
+
 [profile.dev.package.softbuffer]
 opt-level = 2
+
+# Keep the layout and rasterization of neighboring pages responsive in
+# development builds, including when running with a software compositor.
+[profile.dev.package.cosmic-text]
+opt-level = 2
+
+[profile.dev.package.swash]
+opt-level = 2
+
+[profile.dev.package.iced_graphics]
+opt-level = 2
+
+[profile.dev.package.tiny-skia-path]
+opt-level = 3

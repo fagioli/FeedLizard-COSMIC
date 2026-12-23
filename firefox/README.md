@@ -48,8 +48,8 @@ approve the subscription. Firefox checks GitHub for extension updates.
 
 ## Temporary installation
 
-Install [FeedLizard 1.1 Beta 3](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-beta.3)
-and download the [temporary Firefox ZIP](https://github.com/fagioli/FeedLizard-COSMIC/releases/download/v1.1.0-beta.3/FeedLizard-Firefox-0.1.2-temporary.zip).
+Install [FeedLizard 1.1 Beta 4](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-beta.4)
+and download the [temporary Firefox ZIP](https://github.com/fagioli/FeedLizard-COSMIC/releases/download/v1.1.0-beta.4/FeedLizard-Firefox-0.1.2-temporary.zip).
 Leave the ZIP compressed.
 Check the desktop registration and dismiss the test prompt with **Cancel**.
 

@@ -7,9 +7,10 @@ mod pages;
 mod photo;
 mod scroll;
 mod style;
+mod turn;
 mod up_next;
 pub(crate) use style::serif_font;
-pub use style::{Density, ReaderStyle};
+pub use style::{Density, PageTurn, ReaderStyle};
 pub use up_next::UpNext;
 
 use std::{
@@ -51,6 +52,9 @@ pub enum Msg {
     FullText,
     Tools,
     FocusMode,
+    GrabPage(widget::Id, bool, f32),
+    ReleasePage(widget::Id, Option<(f32, bool)>),
+    TurnFinished(widget::Id),
     PagePreview,
     PreviewAt(u32),
     PreviewDigit(Option<u8>),
@@ -111,6 +115,7 @@ pub struct Reading {
     last_active: std::time::Instant,
     pub zoom: u16,
     pub style: ReaderStyle,
+    pub reduced_motion: bool,
     // The available width also depends on whether the sidebar is visible.
     pub compact: Cell<bool>,
     feed: Option<Story>,
@@ -141,6 +146,7 @@ impl Default for Reading {
             last_active: std::time::Instant::now(),
             zoom: 100,
             style: ReaderStyle::default(),
+            reduced_motion: false,
             compact: Cell::new(false),
             feed: None,
             full: None,
@@ -296,6 +302,7 @@ impl Reading {
         *self = Self {
             zoom: self.zoom,
             style: self.style,
+            reduced_motion: self.reduced_motion,
             book: self.book,
             focus_mode: self.book && self.focus_mode,
             paged: self.book || self.paged,
@@ -310,6 +317,7 @@ impl Reading {
         *self = Self {
             zoom: self.zoom,
             style: self.style,
+            reduced_motion: self.reduced_motion,
             ..Self::default()
         };
     }
@@ -492,6 +500,7 @@ impl Reading {
     /// The article can remain visible after keyboard focus moves to the list.
     /// Dismiss transient navigation before its shortcuts stop being routed here.
     pub fn leave_reader(&mut self) {
+        self.pages.get_mut().cancel_turn();
         self.pages.get_mut().clear_undo();
         self.close_find();
         if self.previewing() {
@@ -514,6 +523,14 @@ impl Reading {
         self.photo.is_some()
     }
     pub fn update(&mut self, msg: Msg) -> Effect {
+        if matches!(msg, Msg::Back) && self.pages.get_mut().dragging() {
+            self.pages.get_mut().cancel_turn();
+            return Effect::None;
+        }
+        if let Msg::TurnFinished(id) = msg {
+            self.pages.get_mut().finish_turn(&id);
+            return Effect::None;
+        }
         if let Msg::ExpireJump(id) = msg {
             self.pages.get_mut().finish_undo(&id, false);
             return Effect::None;
@@ -529,6 +546,7 @@ impl Reading {
                 | Msg::Photo(_)
         ) {
             self.pages.get_mut().clear_undo();
+            self.pages.get_mut().cancel_turn();
         }
         if let Msg::Photo(image) = msg {
             self.photo = Some(image);
@@ -735,6 +753,14 @@ impl Reading {
                 if self.scroll.owns(&session) && value.is_finite() && !self.book && !self.paged =>
             {
                 self.progress = value.clamp(0., 1.);
+                Effect::None
+            }
+            Msg::GrabPage(id, forward, corner) if self.paged && self.contents.is_none() => {
+                self.pages.get_mut().grab(id, forward, corner);
+                Effect::None
+            }
+            Msg::ReleasePage(id, progress) => {
+                self.pages.get_mut().release(&id, progress);
                 Effect::None
             }
             Msg::Wheel(delta) if self.book || self.paged => {
@@ -1181,11 +1207,7 @@ impl Reading {
         .height(Length::Fill)
         .on_scroll(move |view| Msg::Viewport(session.clone(), view));
         widget::Column::new()
-            .push(
-                widget::determinate_linear(self.progress)
-                    .girth(2)
-                    .width(Length::Fill),
-            )
+            .push(reading_progress(self.progress))
             .push(cosmic::iced::widget::themer(
                 self.style.page_theme(),
                 widget::container(scroll)
@@ -1272,6 +1294,15 @@ pub fn clean_preview(snippet: &str) -> String {
         clean.push_str(word);
     }
     clean
+}
+
+// Match the position immediately. Animating this two-pixel strip used
+// to keep repainting the window after the page or scroll had settled,
+// even with reduced motion enabled.
+fn reading_progress(value: f32) -> Element<'static, Msg> {
+    cosmic::iced::widget::ProgressBar::new(0.0..=1., value)
+        .girth(2)
+        .into()
 }
 
 pub fn find_id() -> widget::Id {
@@ -1607,6 +1638,24 @@ mod tests {
             is_starred: false,
             later_id: None,
         }
+    }
+
+    #[test]
+    fn reduced_motion_survives_open_switch_and_clear_without_overwriting_the_style() {
+        let mut reader = Reading {
+            reduced_motion: true,
+            ..Reading::default()
+        };
+        reader.style.turn = PageTurn::Realistic;
+        reader.open(article());
+        assert!(reader.reduced_motion);
+        let mut next = article();
+        next.stable_id = "another".into();
+        reader.open(next);
+        assert!(reader.reduced_motion);
+        reader.clear();
+        assert!(reader.reduced_motion);
+        assert_eq!(reader.style.turn, PageTurn::Realistic);
     }
 
     #[test]

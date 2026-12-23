@@ -1,5 +1,5 @@
 use super::*;
-use crate::reading::{Density, ReaderStyle};
+use crate::reading::{Density, PageTurn, ReaderStyle};
 use ashpd::desktop::file_chooser::{FileFilter, OpenFileRequest, SaveFileRequest};
 
 const MINUTES: [u32; 5] = [0, 15, 30, 60, 120];
@@ -103,12 +103,14 @@ impl Settings {
                     .on_press_maybe((self.text_size != 100).then_some(Msg::TextSize(100))),
             );
         let mut content = w::Column::new().spacing(12).width(Fill)
-            .push(text::heading("Reader"))
+            .push(text::heading("Reading"))
             .push(choice("Appearance", &APPEARANCES, self.appearance.into(), Msg::Appearance))
             .push(choice("Typeface", &["Sans serif", "Serif"], style.serif as usize, move |i| Msg::Style(ReaderStyle { serif: i==1, ..style })))
             .push(choice("Paper", &["Match app", "Sepia"], style.sepia as usize, move |i| Msg::Style(ReaderStyle { sepia: i==1, ..style })))
             .push(choice("Line spacing", &["Compact", "Regular", "Relaxed"], style.spacing as usize, move |i| Msg::Style(ReaderStyle { spacing: Density::ALL[i], ..style })))
             .push(choice("Margins", &["Narrow", "Regular", "Wide"], style.margins as usize, move |i| Msg::Style(ReaderStyle { margins: Density::ALL[i], ..style })))
+            .push(choice("Page Turn Animation", &["Lightweight", "Realistic", "Instant"], style.turn as usize, move |i| Msg::Style(ReaderStyle { turn: PageTurn::ALL[i], ..style })))
+            .push(text::caption("Drag an outer page edge to turn it. Reduced motion uses instant turns."))
             .push(size)
             .push(w::slider(80u16..=160, self.text_size, Msg::TextSize).step(5u16))
             .push(w::divider::horizontal::light())

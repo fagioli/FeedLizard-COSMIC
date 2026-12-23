@@ -1,12 +1,12 @@
-# A five-minute test for FeedLizard 1.1 Beta 3
+# A five-minute test for FeedLizard 1.1 Beta 4
 
 Can you get from a fresh install to reading a story, close the app and pick
 up where you stopped? A short report helps us see which Linux desktops and
 machines people actually use.
 
-[Back up your library](DISTRIBUTION.md#repository-retention-and-rollback) before testing. The beta Flatpak shares its library with Beta 1 and Beta 2 and keeps it separate from 1.0. The Debian package upgrades the existing library. You need the pre-upgrade backup to return to 1.0 or Beta 1.
+[Back up your library](DISTRIBUTION.md#repository-retention-and-rollback) before testing. The beta Flatpak shares its library with earlier 1.1 betas and keeps it separate from 1.0. The Debian package upgrades the existing library. You need the pre-upgrade backup to return to 1.0 or Beta 1.
 
-1. Download **one** package from [FeedLizard 1.1 Beta 3](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-beta.3).
+1. Download **one** package from [FeedLizard 1.1 Beta 4](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-beta.4).
    Pick the Flatpak for most desktops or the Debian package for Debian 13
    and Ubuntu 26.04. The Debian package includes the COSMIC applet.
 2. Press **Ctrl+D**, open **Linux & Open Source** and choose a public feed.
@@ -20,7 +20,14 @@ machines people actually use.
    reader first. On older virtual machines, [check the compositor version](DISTRIBUTION.md#cosmic-in-a-virtual-machine)
    before minimizing.
 
-## Try the new reading controls
+## Try the page turn in Beta 4
+
+- In **Pages**, drag the right edge toward the center and back before releasing. The page number and your place should stay the same. Repeat the drag and release near the center to advance.
+- In **Book View**, turn forward and quickly turn back with the arrow keys. Check that the text and page number agree. Try it with a single page and a two-page spread.
+- In **Preferences → Reading → Page Turn Animation**, compare **Lightweight**, **Realistic**, and **Instant**. If your desktop reports reduced motion, all three should switch pages immediately.
+- If you see a delay, tell us whether it occurs at the start, during the turn, or when the page settles. Include the animation setting, display scale, window size, and how you turned the page.
+
+## Try the other reading controls
 
 - In Pages or Book View, press **G** and drag the slider. The triangle should stay where you started. Press **Esc** to return without changing your saved place.
 - Press **G**, type a different page number and press **Enter**. Resize the window, then press **Ctrl+Z** within ten seconds. Look for the same passage even if the page number changed.

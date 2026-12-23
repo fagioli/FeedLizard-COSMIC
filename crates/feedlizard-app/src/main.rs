@@ -159,6 +159,7 @@ enum Message {
     Focus(bool),
     FocusActivity,
     FocusTick,
+    ReducedMotion(bool),
     Resized(window::Id),
     Surface(cosmic::surface::Action<Message>),
     TickSearch(u64),
@@ -197,6 +198,44 @@ fn listen<T: Send + 'static>(rx: mpsc::UnboundedReceiver<T>, wrap: fn(T) -> Resp
         Action::App(Message::Delivery(Delivery(Arc::new(Mutex::new(Some(
             wrap(event),
         ))))))
+    })
+}
+
+// Subscribe before the initial read so a desktop setting change cannot be lost.
+// Older portals may only expose the GNOME animation switch.
+fn motion_preference() -> impl iced::futures::Stream<Item = Message> {
+    use ashpd::desktop::settings::{ReducedMotion, Settings};
+    use iced::futures::{SinkExt, StreamExt};
+    iced::stream::channel::<Message>(1, async |mut sender| {
+        let Ok(portal) = Settings::new().await else {
+            return;
+        };
+        let mut changes = portal.receive_setting_changed().await.ok();
+        let mut previous = None;
+        loop {
+            let reduced = match portal.reduced_motion().await {
+                Ok(value) => value == ReducedMotion::ReducedMotion,
+                Err(_) => !portal
+                    .read::<bool>("org.gnome.desktop.interface", "enable-animations")
+                    .await
+                    .unwrap_or(true),
+            };
+            if previous != Some(reduced) {
+                if sender.send(Message::ReducedMotion(reduced)).await.is_err() {
+                    break;
+                }
+                previous = Some(reduced);
+            }
+            let Some(changes) = &mut changes else { break };
+            loop {
+                let Some(change) = changes.next().await else {
+                    return;
+                };
+                if matches!(change.key(), "reduced-motion" | "enable-animations") {
+                    break;
+                }
+            }
+        }
     })
 }
 
@@ -355,7 +394,10 @@ impl cosmic::Application for FeedLizard {
         widget::toaster(&self.toasts, content)
     }
     fn subscription(&self) -> Subscription<Message> {
-        let keys = iced::event::listen_with(views::key_event);
+        let keys = Subscription::batch([
+            iced::event::listen_with(views::key_event),
+            Subscription::run(motion_preference),
+        ]);
         let keys = if self.reading.book && self.reading.focus_mode {
             Subscription::batch([
                 keys,
@@ -532,6 +574,7 @@ impl cosmic::Application for FeedLizard {
             Message::FocusActivity => {
                 self.reading.focus_activity();
             }
+            Message::ReducedMotion(reduced) => self.reading.reduced_motion = reduced,
             Message::FocusTick => {
                 self.reading.idle();
             }

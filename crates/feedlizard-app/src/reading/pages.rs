@@ -87,6 +87,8 @@ enum Finish {
 pub(super) struct Layout {
     sheet: Option<Sheet>,
     loaded_images: usize,
+    // The same page number can represent different content after reflow.
+    edition: Option<widget::Id>,
     pages: Vec<Page>,
     starts: Vec<usize>,
     index: usize,
@@ -100,6 +102,8 @@ pub(super) struct Layout {
     target: Option<(f32, Option<usize>)>,
     prior_progress: f32,
     wheel: Wheel,
+    flight: Option<turn::Flight>,
+    mode: PageTurn,
 }
 
 // Page indices go stale on reflow. Keep the original text position and
@@ -379,6 +383,8 @@ impl Layout {
         // The reader cache grows only during this story. Document changes
         // replace the entire layout. Repaginate around the same text anchor.
         if self.sheet != Some(sheet) || self.loaded_images != images.len() {
+            self.cancel_turn();
+            self.edition = Some(widget::Id::unique());
             self.loaded_images = images.len();
             self.prior_progress = self.position();
             self.wheel = Wheel::default();
@@ -453,6 +459,7 @@ impl Layout {
     }
 
     pub(super) fn seek(&mut self, progress: f32, offset: Option<usize>) {
+        self.cancel_turn();
         self.wheel = Wheel::default();
         self.target = Some((progress, offset));
         if let Some(at) = offset {
@@ -483,6 +490,7 @@ impl Layout {
     }
 
     pub(super) fn jump(&mut self, anchor: usize) {
+        self.cancel_turn();
         self.undo = None;
         self.wheel = Wheel::default();
         self.target = None;
@@ -520,6 +528,9 @@ impl Layout {
             && let Some(origin) = self.undo.take()
             && restore
         {
+            // The drag still points at the page we jumped to. Its late
+            // release must not overwrite the bookmark restored by Undo.
+            self.cancel_turn();
             self.wheel = Wheel::default();
             self.anchor = origin.anchor;
             self.target = origin.target;
@@ -563,6 +574,7 @@ impl Layout {
     }
 
     pub(super) fn start_preview(&mut self) {
+        self.cancel_turn();
         if self.can_preview() {
             self.clear_undo();
             self.wheel = Wheel::default();
@@ -628,6 +640,70 @@ impl Layout {
         }
     }
 
+    pub(super) fn dragging(&self) -> bool {
+        self.flight.as_ref().is_some_and(|f| f.settle.is_none())
+    }
+
+    pub(super) fn cancel_turn(&mut self) {
+        self.flight = None;
+    }
+
+    pub(super) fn finish_turn(&mut self, id: &widget::Id) {
+        if self.flight.as_ref().is_some_and(|f| &f.id == id) {
+            self.cancel_turn();
+        }
+    }
+
+    pub(super) fn grab(&mut self, id: widget::Id, forward: bool, corner: f32) {
+        if self.previewing() {
+            return;
+        }
+        let next = if forward {
+            self.index + self.step()
+        } else {
+            self.index.saturating_sub(self.step())
+        };
+        if next != self.index && next < self.pages.len() {
+            self.wheel = Wheel::default();
+            self.flight = Some(turn::Flight {
+                id,
+                from: self.index,
+                to: next,
+                corner,
+                settle: None,
+            });
+        }
+    }
+
+    pub(super) fn release(&mut self, id: &widget::Id, progress: Option<(f32, bool)>) {
+        let Some(flight) = &mut self.flight else {
+            return;
+        };
+        if &flight.id != id || flight.settle.is_some() {
+            return;
+        }
+        let Some((progress, commit)) = progress else {
+            self.cancel_turn();
+            return;
+        };
+        let destination = flight.to;
+        flight.settle = Some((progress, commit));
+        if self.mode == PageTurn::Instant || progress == 0. || progress == 1. {
+            self.cancel_turn();
+        }
+        if commit {
+            self.commit_turn(destination);
+        }
+    }
+
+    fn commit_turn(&mut self, next: usize) {
+        self.wheel = Wheel::default();
+        self.clear_undo();
+        self.index = next;
+        self.target = None;
+        self.anchor = self.starts[next];
+    }
+
     pub(super) fn turn(&mut self, forward: bool) -> bool {
         self.wheel = Wheel::default();
         let start = self.visible_index();
@@ -645,10 +721,16 @@ impl Layout {
         if let Some(preview) = &mut self.preview {
             preview.offset = self.starts[next];
         } else {
-            self.clear_undo();
-            self.index = next;
-            self.target = None;
-            self.anchor = self.starts[next];
+            // Commit immediately. Repeated keys always advance from the
+            // latest position, even if a prior frame has not painted yet.
+            self.flight = (self.mode != PageTurn::Instant).then(|| turn::Flight {
+                id: widget::Id::unique(),
+                from: start,
+                to: next,
+                corner: 0.85,
+                settle: Some((0., true)),
+            });
+            self.commit_turn(next);
         }
         true
     }
@@ -658,6 +740,9 @@ impl Layout {
     }
 
     fn wheel_at(&mut self, delta: ScrollDelta, now: Instant) {
+        if self.dragging() {
+            return;
+        }
         let (x, y) = match delta {
             ScrollDelta::Pixels { x, y } => (x, y),
             ScrollDelta::Lines { x, y } => (x * 72., y * 72.),
@@ -828,6 +913,11 @@ impl Reading {
             spread,
         };
         let mut layout = self.pages.borrow_mut();
+        let mode = self.style.turn.effective(self.reduced_motion);
+        if mode != layout.mode {
+            layout.cancel_turn();
+            layout.mode = mode;
+        }
         layout.reflow(sheet, story, images);
         let count = layout.pages.len();
         let start = layout.visible_index();
@@ -836,80 +926,135 @@ impl Reading {
             return self.contents_view(story, index, Some(&layout));
         }
         let finish = layout.finish(size.width);
-        let mut row = widget::Row::new().spacing(GUTTER).height(Length::Fill);
-        for (offset, page) in layout.pages[start..end].iter().enumerate() {
-            let mut marks = self.marks(layout.starts[start + offset]);
-            let mut body = widget::Column::new().width(Length::Fill).spacing(GAP);
-            let mut table = None;
-            for chunk in &page.chunks {
-                if let PageChunk::Text {
-                    style: style @ PageStyle::TableRow { .. },
-                    text,
-                    links,
-                } = chunk
-                {
-                    let rows = table.take().unwrap_or_else(widget::Column::new);
-                    table = Some(rows.push(sheet.typeface.paragraph(
-                        *style,
-                        text.clone(),
+        let sheets = |start: usize| -> Element<'a, Msg> {
+            let end = (start + layout.step()).min(count);
+            let mut row = widget::Row::new().spacing(GUTTER).height(Length::Fill);
+            for (offset, page) in layout.pages[start..end].iter().enumerate() {
+                let mut marks = self.marks(layout.starts[start + offset]);
+                let mut body = widget::Column::new().width(Length::Fill).spacing(GAP);
+                let mut table = None;
+                for chunk in &page.chunks {
+                    if let PageChunk::Text {
+                        style: style @ PageStyle::TableRow { .. },
+                        text,
                         links,
-                        &mut marks,
-                    )));
-                    continue;
-                }
-                if let Some(rows) = table.take() {
-                    body = body.push(rows);
-                }
-                match chunk {
-                    PageChunk::Text { style, text, links } => {
-                        body = body.push(sheet.typeface.paragraph(
+                    } = chunk
+                    {
+                        let rows = table.take().unwrap_or_else(widget::Column::new);
+                        table = Some(rows.push(sheet.typeface.paragraph(
                             *style,
                             text.clone(),
                             links,
                             &mut marks,
-                        ));
+                        )));
+                        continue;
                     }
-                    PageChunk::Image { url, alt } => {
-                        marks.image();
-                        let height = sheet.image_height(images, url, alt);
-                        if height > 0
-                            && let Some(image) =
-                                picture(images, url, alt, Length::Fixed(height as f32))
-                        {
-                            body = body.push(image);
+                    if let Some(rows) = table.take() {
+                        body = body.push(rows);
+                    }
+                    match chunk {
+                        PageChunk::Text { style, text, links } => {
+                            body = body.push(sheet.typeface.paragraph(
+                                *style,
+                                text.clone(),
+                                links,
+                                &mut marks,
+                            ));
+                        }
+                        PageChunk::Image { url, alt } => {
+                            marks.image();
+                            let height = sheet.image_height(images, url, alt);
+                            if height > 0
+                                && let Some(image) =
+                                    picture(images, url, alt, Length::Fixed(height as f32))
+                            {
+                                body = body.push(image);
+                            }
                         }
                     }
                 }
+                if let Some(rows) = table {
+                    body = body.push(rows);
+                }
+                if finish == Some(Finish::AfterText) && start + offset + 1 == count {
+                    body = body.push(
+                        widget::container(up_next::finished_reading(self.style.link()))
+                            .center_x(Length::Fill),
+                    );
+                }
+                // Also allow a scroll fallback for exceptionally short tiled
+                // windows and fonts whose fallback glyphs exceed a line box.
+                let paper = widget::container(
+                    widget::scrollable(body)
+                        .name(format!("Page {} of {count}", start + offset + 1))
+                        .height(Length::Fill),
+                )
+                .padding([SHEET_PAD, margin])
+                .width(width + 2. * margin as f32)
+                .height(Length::Fill)
+                .class(self.style.paper());
+                row = row.push(cosmic::iced::widget::themer(self.style.page_theme(), paper));
             }
-            if let Some(rows) = table {
-                body = body.push(rows);
-            }
-            if finish == Some(Finish::AfterText) && start + offset + 1 == count {
-                body = body.push(
-                    widget::container(up_next::finished_reading(self.style.link()))
-                        .center_x(Length::Fill),
-                );
-            }
-            // Also allow a scroll fallback for exceptionally short tiled
-            // windows and fonts whose fallback glyphs exceed a line box.
-            let paper = widget::container(
-                widget::scrollable(body)
-                    .name(format!("Page {} of {count}", start + offset + 1))
-                    .height(Length::Fill),
-            )
-            .padding([SHEET_PAD, margin])
-            .width(width + 2. * margin as f32)
-            .height(Length::Fill)
-            .class(self.style.paper());
-            row = row.push(cosmic::iced::widget::themer(self.style.page_theme(), paper));
-        }
-        let sheets = widget::container(row)
-            .padding([0, outer])
-            .center_x(Length::Fill)
-            .height(Length::Fill);
-        let content = Stack::new()
-            .push(sheets)
+            widget::container(row)
+                .center_x(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        };
+        // During a turn the opaque snapshot completely covers the live
+        // sheets. Do not paint or hit-test links behind the moving paper.
+        let turning = layout.flight.is_some() && mode != PageTurn::Instant;
+        let visible: Element<'_, Msg> = if turning {
+            cosmic::iced::widget::Space::new()
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
+            sheets(start)
+        };
+        let mut content = Stack::new()
+            // Give the moving sheet its own clip bounds. When switching
+            // layers, tiny-skia can then repaint the spread once instead
+            // of compositing the same bitmap for each departing paragraph.
+            .clip(turning)
+            .push(visible)
             .push_under(canvas(PageWheel).width(Length::Fill).height(Length::Fill));
+        if !layout.previewing() && layout.can_preview() {
+            let paper = width + 2. * margin as f32;
+            let span = |pair| {
+                if pair {
+                    2. * paper + GUTTER as f32
+                } else {
+                    paper
+                }
+            };
+            // Keep a lone final sheet centered. Treat the complete row as
+            // one surface for that transition instead of inventing a page.
+            let pair = spread
+                && layout
+                    .flight
+                    .as_ref()
+                    .is_some_and(|f| f.to.max(f.from) + 1 < count);
+            let overlay = turn::Surface::new(
+                mode,
+                layout.flight.clone(),
+                sheets,
+                turn::Edges {
+                    edition: if self.finding() {
+                        None
+                    } else {
+                        layout.edition.clone()
+                    },
+                    index: start,
+                    step: layout.step(),
+                    spread: pair,
+                    width: span(spread),
+                    visible: span(end - start == 2),
+                    margin: margin as f32,
+                    enabled: [start > 0, end < count],
+                },
+            );
+            content = content.push(Element::new(overlay));
+        }
         let compact = size.width < 500.;
         let heading = if let Some(preview) = layout.preview {
             // Use the requested page even when it's on the right of a spread.
@@ -965,11 +1110,7 @@ impl Reading {
         };
         widget::Column::new()
             .width(Length::Fill)
-            .push(
-                widget::determinate_linear(end as f32 / count as f32)
-                    .girth(2)
-                    .width(Length::Fill),
-            )
+            .push(reading_progress(end as f32 / count.max(1) as f32))
             .push(
                 widget::container(top)
                     .padding([0, 18])
@@ -1166,6 +1307,92 @@ mod tests {
             starts: (0..5).collect(),
             ..Layout::default()
         }
+    }
+
+    #[test]
+    fn wheel_inertia_and_escape_during_a_drag_leave_the_reader_in_place() {
+        let mut reader = Reading {
+            book: true,
+            paged: true,
+            ..Reading::default()
+        };
+        let layout = reader.pages.get_mut();
+        *layout = five_pages(false);
+        let id = widget::Id::unique();
+        layout.grab(id.clone(), true, 1.);
+        layout.wheel(ScrollDelta::Lines { x: 0., y: -1. });
+        assert!(layout.dragging());
+        assert_eq!(layout.index, 0);
+        assert_eq!(reader.update(Msg::Back), Effect::None);
+        assert!(reader.book);
+        let layout = reader.pages.get_mut();
+        assert!(layout.flight.is_none());
+        layout.release(&id, Some((0.8, true)));
+        assert_eq!(layout.index, 0);
+    }
+
+    #[test]
+    fn undo_during_a_drag_invalidates_the_release_but_expiry_does_not() {
+        for undo in [true, false] {
+            let mut layout = five_pages(false);
+            layout.jump_with_undo(3);
+            let id = layout.undo_id().unwrap();
+            let press = widget::Id::unique();
+            layout.grab(press.clone(), true, 1.);
+            layout.finish_undo(&id, undo);
+            layout.release(&press, Some((0.7, true)));
+            assert_eq!(layout.index, if undo { 0 } else { 4 });
+            assert_eq!(layout.saved_anchor(), Some(layout.index as u32));
+        }
+    }
+
+    #[test]
+    fn a_partial_drag_preserves_the_anchor_and_undo_until_committed() {
+        let mut layout = five_pages(true);
+        layout.jump_with_undo(2);
+        let id = widget::Id::unique();
+        let undo = layout.undo_id();
+        layout.grab(id.clone(), true, 1.);
+        assert_eq!(layout.saved_anchor(), Some(2));
+        layout.release(&id, Some((0.16, false)));
+        assert_eq!(layout.undo_id(), undo);
+        assert_eq!(layout.saved_anchor(), Some(2));
+        layout.release(&id, Some((0.99, true)));
+        assert_eq!(layout.index, 2);
+        let next = widget::Id::unique();
+        layout.grab(next.clone(), true, -1.);
+        layout.finish_turn(&id);
+        layout.release(&next, Some((0.6, true)));
+        assert_eq!(layout.index, 4);
+        assert_eq!(layout.saved_anchor(), Some(4));
+        assert!(layout.undo_id().is_none());
+        assert!(!layout.turn(true));
+        assert!(layout.turn(false));
+        layout.finish_turn(&next);
+        assert_eq!(layout.flight.as_ref().unwrap().to, 2);
+    }
+
+    #[test]
+    fn preview_instant_turns_and_interrupted_drags_do_not_animate() {
+        let mut layout = five_pages(false);
+        layout.mode = PageTurn::Instant;
+        let id = widget::Id::unique();
+        layout.grab(id.clone(), true, 1.);
+        layout.release(&id, Some((0.51, true)));
+        assert_eq!(layout.index, 1);
+        assert!(layout.turn(true));
+        assert!(layout.flight.is_none());
+        layout.mode = PageTurn::Lightweight;
+        layout.grab(id.clone(), true, 1.);
+        layout.release(&id, None);
+        assert!(layout.flight.is_none());
+        layout.grab(id.clone(), true, 1.);
+        layout.start_preview();
+        layout.release(&id, Some((0.8, true)));
+        assert!(layout.turn(true));
+        assert_eq!(layout.index, 2);
+        assert_eq!(layout.visible_index(), 3);
+        assert!(layout.flight.is_none());
     }
 
     #[test]

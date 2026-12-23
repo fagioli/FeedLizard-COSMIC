@@ -15,11 +15,11 @@ and no telemetry.
 ## Install FeedLizard
 
 [Download 1.0.0 stable](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.0.0)
-or [try 1.1 Beta 3](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-beta.3).
+or [try 1.1 Beta 4](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-beta.4).
 
 **Before trying the beta**, quit the reader and [back up your library](docs/DISTRIBUTION.md#repository-retention-and-rollback).
-The Debian package uses your existing native library. All three 1.1 beta Flatpaks
-share a library separate from 1.0. Beta 3 keeps the Beta 2 database format. Keep your original backup
+The Debian package uses your existing native library. The 1.1 beta Flatpaks
+share a library separate from 1.0. Beta 4 keeps the Beta 2 and Beta 3 database format. Keep your original backup
 to return to 1.0 or Beta 1. [Copy your 1.0 library](docs/DISTRIBUTION.md#moving-a-library-from-the-10-flatpak)
 before the first launch if you want to keep your history.
 
@@ -81,6 +81,14 @@ window to use a single pane. Switch between **Scroll** and **Pages**, or open
 the space available. Change the text size from 80% to 160% and choose the system,
 light or dark appearance in **Preferences**.
 
+### New in 1.1 Beta 4
+
+In **Pages** and **Book View**, drag either outer page edge with a finger
+or mouse. Pull back before letting go to stay on the same page. Under
+**Preferences → Reading → Page Turn Animation**, choose **Lightweight**
+(the default), **Realistic** for a deeper curl, or **Instant**. When the
+desktop reports reduced motion, turns are instant and your choice is saved.
+
 ### New in 1.1 Beta 3
 
 In **Pages** or **Book View**, click the page number or press **G** to skim
@@ -100,7 +108,7 @@ is available, choose it or press **J** when you’re ready to open it.
 
 ### New in 1.1 Beta 2
 
-Beta 2 and Beta 3 use **schema 11**. Before upgrading an older
+Betas 2 through 4 use **schema 11**. Before upgrading an older
 library, FeedLizard saves a verified, unencrypted SQLite copy beside it.
 Keep that file private and make a separate backup before testing. FeedLizard 1.0
 and 1.1 Beta 1 cannot open the upgraded database. Beta 1 used schema 8.
