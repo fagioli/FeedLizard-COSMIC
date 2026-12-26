@@ -12,23 +12,51 @@ the feed excerpt and the full article.
 Your library lives on your computer. There’s no account to create, no advertising
 and no telemetry.
 
+[Download 1.0.0 stable](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.0.0) · [Try 1.1 RC1 (build 2)](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-rc.1.2) · [Report a bug](https://github.com/fagioli/FeedLizard-COSMIC/issues/new?template=bug.yml)
+
+## Read a story like a book in 1.1
+
+Press **F11** in a long article. Drag the edge of a page with your mouse or
+finger, then pull it back to cancel. Prefer the keyboard? Use **←** and **→**.
+Choose **Lightweight**, **Realistic** or **Instant** in **Preferences → Reading**.
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/feedlizard-page-turn.png">
+  <img src="docs/screenshots/feedlizard-book-view.gif" alt="A page curls back to reveal the next passage in FeedLizard’s sepia Book View" width="720">
+</picture>
+
+[Pages beside the library](docs/screenshots/feedlizard-pages.png) · [Two-page spread on COSMIC](docs/screenshots/feedlizard-spread.png) · [Still image of the page turn](docs/screenshots/feedlizard-page-turn.png)
+
+### Help test 1.1 RC1
+
+[Back up your library](https://github.com/fagioli/FeedLizard-COSMIC/blob/v1.1.0-rc.1.2/docs/DISTRIBUTION.md#repository-retention-and-rollback)
+before trying RC1. The Debian package upgrades your native library.
+The 1.1 Flatpak uses a [different library folder from 1.0](https://github.com/fagioli/FeedLizard-COSMIC/blob/v1.1.0-rc.1.2/docs/DISTRIBUTION.md#moving-a-library-from-the-10-flatpak).
+
+[Try the five-minute reading test](https://github.com/fagioli/FeedLizard-COSMIC/blob/v1.1.0-rc.1.2/docs/TESTING.md)
+and tell us whether your place survives a restart. We especially welcome
+reports from System76 owners, touchscreen users and people reading on battery.
+
+**Changing display scale on COSMIC?** Leave Book View with **F11** first,
+adjust the scale, then press **F11** again. On our Pop!_OS test VM, changing
+scale while fullscreen could clip a page until we reopened Book View.
+
 ## Source code and development
 
-The `main` branch tracks the stable 1.0 release. For **FeedLizard 1.1**, browse
-the [development branch](https://github.com/fagioli/FeedLizard-COSMIC/tree/codex/reading-experience)
+The `main` branch tracks stable 1.0. Browse the [1.1 development branch](https://github.com/fagioli/FeedLizard-COSMIC/tree/codex/reading-experience)
 or [follow the commit history](https://github.com/fagioli/FeedLizard-COSMIC/commits/codex/reading-experience/).
 
-For [1.1 Beta 3](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-beta.3),
-see the [exact source code](https://github.com/fagioli/FeedLizard-COSMIC/tree/v1.1.0-beta.3)
-and the [GitHub Actions run](https://github.com/fagioli/FeedLizard-COSMIC/actions/runs/50950348512)
-that built and tested the Flatpak and Debian packages.
+| Release | Source code | Build and package tests |
+| --- | --- | --- |
+| [1.1 RC1 (build 2)](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-rc.1.2) | [`698dda4`](https://github.com/fagioli/FeedLizard-COSMIC/tree/v1.1.0-rc.1.2) | [RC1 workflow](https://github.com/fagioli/FeedLizard-COSMIC/actions/runs/52010304493) |
+| [1.1 Beta 4](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-beta.4) | [`3cd07d3`](https://github.com/fagioli/FeedLizard-COSMIC/tree/v1.1.0-beta.4) | [Beta 4 workflow](https://github.com/fagioli/FeedLizard-COSMIC/actions/runs/51221186623) |
 
 ## Install FeedLizard 1.0
 
 **Upgrading or building from source?** Quit FeedLizard and
 [back up your library folder](docs/DISTRIBUTION.md#repository-retention-and-rollback)
-before the first launch. Version 1.0 uses the same database format as RC1 and RC2 (schema 5).
-Beta 4 and earlier need the original backup to reopen your library.
+before the first launch. Version 1.0 shares its database format with the 1.0 release candidates (schema 5).
+Version 1.0 Beta 4 and earlier need the original backup to reopen your library.
 
 [Download FeedLizard 1.0 from GitHub Releases](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.0.0).
 Choose one package for your computer. For most desktops, start with the Flatpak.
@@ -57,7 +85,7 @@ your panel or dock. Open the menu to jump to Unread, choose a folder or
 refresh feeds. When the reader closes, the badge clears and the menu offers
 to launch it again.
 
-Starting with **Beta 3**, the **.deb** includes both the reader and the
+Starting with **1.0 Beta 3**, the **.deb** includes both the reader and the
 applet. If you use the Flatpak reader, [install the applet separately on the host](docs/APPLET.md#flatpak-reader).
 You choose whether to add it to your panel in COSMIC Settings.
 
