@@ -15,7 +15,7 @@ and no telemetry.
 ## Install FeedLizard
 
 [Download 1.0.0 stable](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.0.0)
-or [try 1.1 RC1](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-rc.1).
+or [try 1.1 RC1 (build 2)](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-rc.1.2).
 
 **Before trying RC1**, quit the reader and [back up your library](docs/DISTRIBUTION.md#repository-retention-and-rollback).
 The Debian package uses your existing native library. The 1.1 Flatpaks
@@ -92,6 +92,8 @@ the space available. Change the text size from 80% to 160% and choose the system
 light or dark appearance in **Preferences**.
 
 ### New in 1.1 RC1
+
+The panel applet now handles accessibility requests without crashing when COSMIC inspects its button.
 
 Searches that match thousands of articles now fetch extra details only for
 the requested page. The reader and panel applet carry separate Made for COSMIC

@@ -7,7 +7,7 @@ if [[ -z "$workspace_version" ]]; then
   exit 1
 fi
 
-if [[ ! "$workspace_version" =~ ^1\.[0-9]+\.[0-9]+(-(beta|rc)\.[0-9]+)?$ ]]; then
+if [[ ! "$workspace_version" =~ ^1\.[0-9]+\.[0-9]+(-beta\.[0-9]+|-rc\.[0-9]+(\.[0-9]+)?)?$ ]]; then
   echo "unsupported release version: $workspace_version" >&2
   exit 1
 fi

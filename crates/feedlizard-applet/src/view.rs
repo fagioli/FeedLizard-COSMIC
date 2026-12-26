@@ -150,7 +150,7 @@ impl Applet {
         };
         let popup = self.popup;
         let toggle = button::custom(content)
-            .name(label.clone())
+            .name(label)
             .class(theme::Button::AppletIcon)
             .padding(if horizontal {
                 [minor, padding]
@@ -189,14 +189,10 @@ impl Applet {
                     })),
                 ))
             });
-        ctx.autosize_window(ctx.applet_tooltip(
-            toggle,
-            label,
-            popup.is_some(),
-            Message::Surface,
-            None,
-        ))
-        .into()
+        // libcosmic b713738's Wayland tooltip passes its own state to
+        // Button::a11y_nodes, which panics when the panel is inspected.
+        // The button itself exposes the complete label and unread count.
+        ctx.autosize_window(toggle).into()
     }
 
     fn action(&self, action: Action) -> Option<Message> {
@@ -389,6 +385,53 @@ impl Applet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_accessibility_exposes_the_button_with_and_without_a_badge() {
+        use cosmic::{Application, app::Core};
+        use iced::advanced::{Layout, layout::Limits, mouse::Cursor, widget::Tree};
+
+        let (mut applet, _startup) = Applet::init(Core::default(), ());
+        let renderer = cosmic::Renderer::new(iced::Font::default(), iced::Pixels(14.));
+        for (status, expected) in [
+            (Status::Offline, "Open FeedLizard"),
+            (
+                Status::Live(
+                    ":1.7".into(),
+                    IntegrationState {
+                        headlines: vec![],
+                        refreshing: false,
+                        supports_later: true,
+                        protocol_version: 1,
+                        total_unread: 124,
+                        folders: vec![],
+                    },
+                ),
+                "FeedLizard · 124 unread articles",
+            ),
+        ] {
+            applet.status = status;
+            let mut panel = applet.panel();
+            let mut tree = Tree::new(panel.as_widget());
+            let node = panel
+                .as_widget_mut()
+                .layout(&mut tree, &renderer, &Limits::NONE);
+            let mut nodes =
+                panel
+                    .as_widget()
+                    .a11y_nodes(Layout::new(&node), &tree, Cursor::Unavailable);
+            assert_eq!(nodes.root_mut()[0].node_mut().label(), Some(expected));
+
+            let mut menu = applet.menu();
+            let mut tree = Tree::new(menu.as_widget());
+            let limits = Limits::new(iced::Size::ZERO, iced::Size::new(360., 640.));
+            let node = menu.as_widget_mut().layout(&mut tree, &renderer, &limits);
+            let nodes = menu
+                .as_widget()
+                .a11y_nodes(Layout::new(&node), &tree, Cursor::Unavailable);
+            assert!(!nodes.root().is_empty());
+        }
+    }
 
     #[test]
     fn compact_counts_keep_exact_accessible_descriptions() {

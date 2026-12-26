@@ -33,7 +33,7 @@
     </screenshot>
   </screenshots>
   <releases>
-    <release version="1.1.0-rc.1" date="2026-12-26" type="development">
+    <release version="1.1.0-rc.1.2" date="2026-12-26" type="development">
       <description>
         <p>Try animated page turns in Book View, faster searches across large libraries and improved COSMIC app discovery. This release candidate adds upgrade checks for libraries from 1.0.0.</p>
       </description>

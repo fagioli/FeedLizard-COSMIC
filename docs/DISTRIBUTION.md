@@ -14,6 +14,8 @@ are `vVERSION`, and release filenames derive from that tag. The
 Pushes to main and pull requests run formatting, tests, Clippy, release builds
 and dependency checks. Relevant changes to main also trigger Flatpak validation.
 Beta, RC, and stable 1.x tags must match the workspace version.
+A replacement RC build adds a numeric suffix, for example `1.1.0-rc.1.2`
+for RC1 build 2. This preserves the original tag and Debian upgrade order.
 Only beta and RC builds are marked as GitHub prereleases. Each release contains
 architecture-specific bundles and checksums generated from those bundles.
 Add installation or upgrade instructions in `docs/releases/VERSION.md`

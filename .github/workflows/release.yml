@@ -21,7 +21,7 @@ jobs:
       - id: version
         run: |
           version="$(scripts/release-version.sh)"
-          display_version="$(printf '%s' "$version" | sed -E -e 's/-beta\.([0-9]+)$/ Beta \1/' -e 's/-rc\.([0-9]+)$/ RC \1/')"
+          display_version="$(printf '%s' "$version" | sed -E -e 's/-beta\.([0-9]+)$/ Beta \1/' -e 's/-rc\.([0-9]+)\.([0-9]+)$/ RC \1 (build \2)/' -e 's/-rc\.([0-9]+)$/ RC \1/')"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "display-version=$display_version" >> "$GITHUB_OUTPUT"
 

@@ -6,7 +6,7 @@ machines people actually use.
 
 [Back up your library](DISTRIBUTION.md#repository-retention-and-rollback) before testing. The RC1 Flatpak shares its library with earlier 1.1 betas and keeps it separate from 1.0. The Debian package upgrades the existing library. You need the pre-upgrade backup to return to 1.0 or Beta 1.
 
-1. Download **one** package from [FeedLizard 1.1 RC1](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-rc.1).
+1. Download **one** package from [FeedLizard 1.1 RC1](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-rc.1.2).
    Pick the Flatpak for most desktops or the Debian package for Debian 13
    and Ubuntu 26.04. The Debian package includes the COSMIC applet.
 2. Press **Ctrl+D**, open **Linux & Open Source** and choose a public feed.
@@ -19,6 +19,12 @@ machines people actually use.
    open **Unread** from the panel. Press **Ctrl+D** without clicking in the
    reader first. On older virtual machines, [check the compositor version](DISTRIBUTION.md#cosmic-in-a-virtual-machine)
    before minimizing.
+
+## Check COSMIC on a real desktop
+
+- Add the applet while the reader is closed. Open FeedLizard from the panel. Check that the icon stays visible and that an unread count appears when new articles arrive. Try the button with your screen reader if you use one.
+- For normal use, set your display scale before entering Book View. In our Pop!_OS VM, changing scale while fullscreen could clip a page. **F11** twice restored the spread. Let us know if you see this on hardware.
+- At fractional scale, start a swipe at the edge of the paper, just inside the page.
 
 ## Try the page turn in RC1
 
