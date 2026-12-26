@@ -12,6 +12,7 @@ fi
 flatpak install --user -y --noninteractive --no-related "$(realpath "$1")"
 share="$(flatpak info --user --show-location "$app")/files/share"
 test -s "$share/icons/Cosmic/index.theme"
+grep -Fq '<id>com.system76.CosmicApplication</id>' "$share/metainfo/$app.metainfo.xml"
 cmp "$scripts/../data/io.github.feedlizard.FeedLizard.svg" "$share/icons/hicolor/scalable/apps/$app.svg"
 cmp "$scripts/../data/io.github.feedlizard.FeedLizard.png" "$share/icons/hicolor/512x512/apps/$app.png"
 grep -Fxq "Icon=$app" "$share/applications/$app.desktop"
@@ -23,3 +24,7 @@ cold=(@@ "$fixtures/library.opml" @@)
 warm=(@@ "$fixtures/atom.xml" @@)
 panel_service="$app.Integration"
 source "$scripts/test-reader.sh"
+
+database="$root/data/upgrade.sqlite3"
+launcher=(flatpak run --user "--env=FEEDLIZARD_DB_PATH=$database" "$app")
+source "$scripts/test-upgrade.sh"

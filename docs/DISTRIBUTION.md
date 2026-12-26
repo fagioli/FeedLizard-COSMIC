@@ -92,7 +92,7 @@ Flatpak can fetch the required Freedesktop runtime if it is missing. Verify the
 download first with `sha256sum --ignore-missing -c SHA256SUMS` in the directory
 containing the downloaded assets and checksum file.
 
-The 1.1 beta allows networking and Wayland, with X11 fallback and shared IPC for X11 compatibility. The application
+The 1.1 Flatpak allows networking and Wayland, with X11 fallback and shared IPC for X11 compatibility. The application
 ID grants the session bus name used for single-instance actions. File forwarding
 uses the document portal. The app requires a working desktop portal backend for
 file dialogs.
@@ -128,7 +128,7 @@ rm "$generator"
 ## Native Debian-format package
 
 Debian 13 (Trixie) and Ubuntu 26.04 use the same `feedlizard` package per
-architecture (amd64 or arm64). Starting with **Beta 3**, a single package
+architecture (amd64 or arm64). Starting with **1.0 Beta 3**, a single package
 installs both the reader and the optional COSMIC panel applet.
 
 To build that file, install Rust 1.93 or later, `build-essential`, `git`,
@@ -176,6 +176,10 @@ xvfb-run -a dbus-run-session -- scripts/test-flatpak-desktop.sh ./FeedLizard-VER
 
 Both tests open OPML, forward Atom to the running window, exercise launcher
 actions, read and star an article, then quit and reopen to verify persistence.
+They also import a synthetic library from 1.0.0 into a separate test database
+and launch the packaged reader twice. Both launches must preserve folders,
+feeds, stars, reading positions and search results. The test checks database
+integrity and confirms that one usable pre-upgrade backup remains.
 
 ## Updateable repository
 
@@ -234,14 +238,14 @@ when you upgrade. Each format has its own library.
 
 | Installation | Library folder |
 | --- | --- |
-| Flatpak 1.1 Betas 1–3 | `~/.var/app/io.github.fagioli.FeedLizard-COSMIC/data/feedlizard/` |
+| Flatpak 1.1 betas and RC1 | `~/.var/app/io.github.fagioli.FeedLizard-COSMIC/data/feedlizard/` |
 | Flatpak 1.0.0 | `~/.var/app/io.github.feedlizard.FeedLizard/data/feedlizard/` |
 | Native package or source build | `~/.local/share/feedlizard/` or `$XDG_DATA_HOME/feedlizard/` if set |
 
 If you set `FEEDLIZARD_DB_PATH`, back up that file and any accompanying
 `-wal` and `-shm` files instead.
 
-**FeedLizard 1.1 Betas 2 through 4 use schema 11.** No database migration
+**FeedLizard 1.1 RC1 and Betas 2 through 4 use schema 11.** No database migration
 is needed between these builds. This version of the schema records up to 500 recent
 articles and the last reading session in the local library. Before changing
 an existing database, FeedLizard uses the SQLite backup API and checks
@@ -271,7 +275,7 @@ and a date index for Today. Schema 8 stores smart folder rules locally.
 Upgrades preserve existing positions, but older versions did not record
 their order. Those entries appear after new reading activity.
 
-FeedLizard 1.0, RC1 and RC2 use schema 5. Beta 4 uses schema 4.
+FeedLizard 1.0.0 and its release candidates use schema 5. Version 1.0 Beta 4 uses schema 4.
 These versions cannot open schema 8. To downgrade, quit FeedLizard, set the
 upgraded library aside, and restore the original backup before starting the
 older version. That backup only includes changes made before the upgrade.

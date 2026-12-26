@@ -1,12 +1,12 @@
-# A five-minute test for FeedLizard 1.1 Beta 4
+# A five-minute test for FeedLizard 1.1 RC1
 
 Can you get from a fresh install to reading a story, close the app and pick
 up where you stopped? A short report helps us see which Linux desktops and
 machines people actually use.
 
-[Back up your library](DISTRIBUTION.md#repository-retention-and-rollback) before testing. The beta Flatpak shares its library with earlier 1.1 betas and keeps it separate from 1.0. The Debian package upgrades the existing library. You need the pre-upgrade backup to return to 1.0 or Beta 1.
+[Back up your library](DISTRIBUTION.md#repository-retention-and-rollback) before testing. The RC1 Flatpak shares its library with earlier 1.1 betas and keeps it separate from 1.0. The Debian package upgrades the existing library. You need the pre-upgrade backup to return to 1.0 or Beta 1.
 
-1. Download **one** package from [FeedLizard 1.1 Beta 4](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-beta.4).
+1. Download **one** package from [FeedLizard 1.1 RC1](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-rc.1).
    Pick the Flatpak for most desktops or the Debian package for Debian 13
    and Ubuntu 26.04. The Debian package includes the COSMIC applet.
 2. Press **Ctrl+D**, open **Linux & Open Source** and choose a public feed.
@@ -20,12 +20,22 @@ machines people actually use.
    reader first. On older virtual machines, [check the compositor version](DISTRIBUTION.md#cosmic-in-a-virtual-machine)
    before minimizing.
 
-## Try the page turn in Beta 4
+## Try the page turn in RC1
 
 - In **Pages**, drag the right edge toward the center and back before releasing. The page number and your place should stay the same. Repeat the drag and release near the center to advance.
 - In **Book View**, turn forward and quickly turn back with the arrow keys. Check that the text and page number agree. Try it with a single page and a two-page spread.
 - In **Preferences → Reading → Page Turn Animation**, compare **Lightweight**, **Realistic**, and **Instant**. If your desktop reports reduced motion, all three should switch pages immediately.
 - If you see a delay, tell us whether it occurs at the start, during the turn, or when the page settles. Include the animation setting, display scale, window size, and how you turned the page.
+
+## Extra checks on physical hardware
+
+Please tell us which machine you used, especially if it’s a System76 computer. Try any of these that fit your setup.
+
+- **Touchscreen** — Turn and cancel a page with one finger. Try scrolling the article body in Scroll mode. Make sure one gesture never advances two pages.
+- **Display scaling** — Move the window between screens at different scales or try 125% and 150%. Check text, page numbers, and your place after resizing.
+- **Battery** — Read for ten minutes unplugged, then leave the article open without touching it. Mention sustained CPU activity, heat or fan noise, your power profile and whether feeds were refreshing.
+- **Large libraries** — Search for a common word and a rare title. Open a result, go back and scroll beyond the first batch. Watch for duplicates, missing results or freezes.
+- **Optional Nostr backup** — Use a disposable profile and test subscriptions. Back up, preview the restore and cancel. Verify nothing changed before merging in a second test profile. Never post keys or private subscription data.
 
 ## Try the other reading controls
 
@@ -41,7 +51,7 @@ machines people actually use.
 
 ## Tell us what happened
 
-[Share a test result on GitHub](https://github.com/fagioli/FeedLizard-COSMIC/issues/new?title=FeedLizard+1.1+Beta+3+on+Linux&body=Distribution+and+version+%E2%80%94+%0ADesktop+and+display+server+%E2%80%94+%0AProcessor+and+package+%E2%80%94+%0AWhat+I+tried+%E2%80%94+%0AWhat+worked+%E2%80%94+%0AWhat+I+would+change+%E2%80%94+%0A%0APlease+omit+private+URLs%2C+screenshots+of+personal+feeds+and+keys.) or
+[Share a test result on GitHub](https://github.com/fagioli/FeedLizard-COSMIC/issues/new?title=FeedLizard+1.1+RC1+on+Linux&body=Distribution+and+version+%E2%80%94+%0ADesktop+and+display+server+%E2%80%94+%0AProcessor+and+package+%E2%80%94+%0AWhat+I+tried+%E2%80%94+%0AWhat+worked+%E2%80%94+%0AWhat+I+would+change+%E2%80%94+%0A%0APlease+omit+private+URLs%2C+screenshots+of+personal+feeds+and+keys.) or
 [report a reproducible bug](https://github.com/fagioli/FeedLizard-COSMIC/issues/new?template=bug.yml).
 A successful test is helpful too. Include the distribution, desktop, processor
 and package you tried. If you only had time for one step, tell us which one.

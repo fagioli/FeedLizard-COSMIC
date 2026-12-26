@@ -15,11 +15,11 @@ and no telemetry.
 ## Install FeedLizard
 
 [Download 1.0.0 stable](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.0.0)
-or [try 1.1 Beta 4](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-beta.4).
+or [try 1.1 RC1](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-rc.1).
 
-**Before trying the beta**, quit the reader and [back up your library](docs/DISTRIBUTION.md#repository-retention-and-rollback).
-The Debian package uses your existing native library. The 1.1 beta Flatpaks
-share a library separate from 1.0. Beta 4 keeps the Beta 2 and Beta 3 database format. Keep your original backup
+**Before trying RC1**, quit the reader and [back up your library](docs/DISTRIBUTION.md#repository-retention-and-rollback).
+The Debian package uses your existing native library. The 1.1 Flatpaks
+share a library separate from 1.0. RC1 keeps the database format from Betas 2–4. Keep your original backup
 to return to 1.0 or Beta 1. [Copy your 1.0 library](docs/DISTRIBUTION.md#moving-a-library-from-the-10-flatpak)
 before the first launch if you want to keep your history.
 
@@ -36,14 +36,24 @@ before minimizing windows. Older builds can restart the desktop on systems
 using software rendering.
 
 [Try the five-minute Linux test](docs/TESTING.md) and tell us how it went,
-even if everything worked. The stable and beta Flatpaks have [different application IDs](docs/DISTRIBUTION.md#application-identity-and-channel).
+even if everything worked. The 1.0 and 1.1 Flatpaks have [different application IDs](docs/DISTRIBUTION.md#application-identity-and-channel).
 
 Please [report bugs](https://github.com/fagioli/FeedLizard-COSMIC/issues) with
 your distribution, desktop, package and steps to reproduce the problem.
 
-![FeedLizard showing subscriptions, the article list and the reader side by side](docs/screenshots/feedlizard-library.png)
+## Read a story like a book
 
-[Light appearance](docs/screenshots/feedlizard-light.png) · [First launch](docs/screenshots/feedlizard-welcome.png)
+Press **F11** in a long article. Drag a page with your mouse or finger,
+or use the arrow keys to turn it. Pull back to cancel a turn.
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/feedlizard-page-turn.png">
+  <img src="docs/screenshots/feedlizard-book-view.gif" alt="A page curls back to reveal the next passage in FeedLizard’s sepia Book View" width="720">
+</picture>
+
+[Pages beside the library](docs/screenshots/feedlizard-pages.png) · [Two-page spread on COSMIC](docs/screenshots/feedlizard-spread.png) · [Still image of the page turn](docs/screenshots/feedlizard-page-turn.png)
+
+[Library](docs/screenshots/feedlizard-library.png) · [Light appearance](docs/screenshots/feedlizard-light.png) · [First launch](docs/screenshots/feedlizard-welcome.png)
 
 ## COSMIC panel applet
 
@@ -81,6 +91,15 @@ window to use a single pane. Switch between **Scroll** and **Pages**, or open
 the space available. Change the text size from 80% to 160% and choose the system,
 light or dark appearance in **Preferences**.
 
+### New in 1.1 RC1
+
+Searches that match thousands of articles now fetch extra details only for
+the requested page. The reader and panel applet carry separate Made for COSMIC
+identifiers. Package tests check upgrades and rollback backups from 1.0.0.
+
+We especially welcome [test reports](docs/TESTING.md) from System76 owners,
+touchscreen users and anyone reading on battery.
+
 ### New in 1.1 Beta 4
 
 In **Pages** and **Book View**, drag either outer page edge with a finger
@@ -108,7 +127,7 @@ is available, choose it or press **J** when you’re ready to open it.
 
 ### New in 1.1 Beta 2
 
-Betas 2 through 4 use **schema 11**. Before upgrading an older
+RC1 and Betas 2 through 4 use **schema 11**. Before upgrading an older
 library, FeedLizard saves a verified, unencrypted SQLite copy beside it.
 Keep that file private and make a separate backup before testing. FeedLizard 1.0
 and 1.1 Beta 1 cannot open the upgraded database. Beta 1 used schema 8.
@@ -174,7 +193,7 @@ has dropped out of the feed, try **Full article**.
   three latest unread titles when you explicitly enable previews.
   [Read how the panel shares data](docs/DESKTOP_INTEGRATION.md).
 
-### Also in the 1.1 beta
+### Also in 1.1
 
 - **Magazine view** (V) arranges articles in cards that adapt to the window.
   Choose the layout button beside search to switch views. The compact list
@@ -215,7 +234,7 @@ publisher’s page. You can switch back to **Feed text**. Offline, you can
 search and read the text saved from feeds. Full articles and uncached images
 may need a connection.
 
-In the 1.1 beta, saving to **Read Later** keeps the feed entry and
+In 1.1, saving to **Read Later** keeps the feed entry and
 attempts to fetch the publisher’s page for offline reading. **Full text offline**
 means the extracted article is on this device. **Saved from feed** means only
 the feed entry is available. Choose **Full article** when online to try again.
@@ -233,7 +252,7 @@ neighboring article directly.
 
 | Keys | Action |
 | --- | --- |
-| V | Switch between list and magazine views (1.1 beta) |
+| V | Switch between list and magazine views (1.1) |
 | C | Open or close article contents (1.1 Beta 2) |
 | J / K | Move to the next or previous article, including in Book View (1.1 Beta 2) |
 | Enter | Open the selection |
@@ -248,15 +267,15 @@ neighboring article directly.
 | / | Search all articles |
 | Ctrl+F | Search the library, or find text in the open article (1.1 Beta 2) |
 | Enter / Shift+Enter or F3 / Shift+F3 | Next or previous match in the article (1.1 Beta 2) |
-| Ctrl+Shift+F | Filter articles or edit a smart folder (1.1 beta) |
+| Ctrl+Shift+F | Filter articles or edit a smart folder (1.1) |
 | R or Ctrl+R | Refresh feeds |
 | Ctrl+1 / Ctrl+2 / Ctrl+3 | Open Unread, Library or Starred |
-| Ctrl+4 | Open Continue Reading (1.1 beta) |
-| Ctrl+5 / Ctrl+6 | Open Today or Read Later (1.1 beta) |
+| Ctrl+4 | Open Continue Reading (1.1) |
+| Ctrl+5 / Ctrl+6 | Open Today or Read Later (1.1) |
 | Ctrl+7 / Ctrl+8 | Open Morning Edition or History (1.1 Beta 2) |
 | ? / F1 | Open keyboard shortcuts (1.1 Beta 2) |
 | Ctrl+S | Save the photo in the image viewer (1.1 Beta 2) |
-| L | Save to or remove from Read Later (1.1 beta) |
+| L | Save to or remove from Read Later (1.1) |
 | Ctrl+N / Ctrl+D | Add a feed or open Discover Feeds |
 | Ctrl+O | Import OPML |
 | Ctrl+, | Open Preferences |

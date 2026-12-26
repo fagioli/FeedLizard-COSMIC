@@ -746,7 +746,28 @@ impl Library {
         };
         let limit = limit.clamp(1, 200);
         let offset = cursor.map_or(0, |c| c.before_timestamp.max(0));
-        let mut statement = self.connection.prepare("SELECT a.stable_id,a.feed_stable_id,f.display_name,a.url,a.title,a.summary,a.published_at,a.updated_at,a.image_url,a.is_read,a.is_starred,COALESCE(a.published_at,a.updated_at,a.inserted_at),CASE WHEN r.id IS NOT NULL THEN r.document IS NOT NULL END,p.progress,p.full_text FROM article_fts x JOIN articles a ON a.stable_id=x.article_id JOIN feeds f ON f.stable_id=a.feed_stable_id LEFT JOIN read_later r ON r.article_id=a.stable_id LEFT JOIN unfinished p ON p.article_id=a.stable_id WHERE article_fts MATCH ?1 ORDER BY bm25(article_fts),(a.published_at IS NULL AND a.updated_at IS NULL),COALESCE(a.published_at,a.updated_at,a.inserted_at) DESC,a.stable_id DESC LIMIT ?2 OFFSET ?3").map_err(|error| StorageError::Search(error.to_string()))?;
+        // update_fts indexes each article under its SQLite rowid. Use this
+        // direct lookup while ranking, and fetch feed, queue and progress
+        // details only for the requested page. Stable IDs break ranking ties.
+        let mut statement = self.connection.prepare(
+            "WITH hits AS MATERIALIZED (
+                SELECT a.rowid AS id, bm25(article_fts) AS score,
+                       (a.published_at IS NULL AND a.updated_at IS NULL) AS undated,
+                       COALESCE(a.published_at,a.updated_at,a.inserted_at) AS stamp,
+                       a.stable_id
+                FROM article_fts x JOIN articles a ON a.rowid=x.rowid AND a.stable_id=x.article_id
+                WHERE article_fts MATCH ?1
+                ORDER BY score,undated,stamp DESC,a.stable_id DESC LIMIT ?2 OFFSET ?3
+             )
+             SELECT a.stable_id,a.feed_stable_id,f.display_name,a.url,a.title,a.summary,
+                    a.published_at,a.updated_at,a.image_url,a.is_read,a.is_starred,h.stamp,
+                    CASE WHEN r.id IS NOT NULL THEN r.document IS NOT NULL END,p.progress,p.full_text
+             FROM hits h JOIN articles a ON a.rowid=h.id
+             JOIN feeds f ON f.stable_id=a.feed_stable_id
+             LEFT JOIN read_later r ON r.article_id=a.stable_id
+             LEFT JOIN unfinished p ON p.article_id=a.stable_id
+             ORDER BY h.score,h.undated,h.stamp DESC,h.stable_id DESC",
+        ).map_err(|error| StorageError::Search(error.to_string()))?;
         let mut items = statement
             .query_map(params![query, limit as i64 + 1, offset], map_projection)
             .map_err(|error| StorageError::Search(error.to_string()))?

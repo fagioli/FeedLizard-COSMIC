@@ -948,6 +948,45 @@ fn smart_filter_uses_current_dates_and_new_arrivals_without_recreating_it() {
 }
 
 #[test]
+fn ranked_search_keeps_ties_and_reading_state_across_page_boundaries() {
+    use feedlizard_storage::{ReadingPosition, ResumePoint};
+    let mut db = Library::open(":memory:").unwrap();
+    ingest_synthetic(&mut db, 8, 0);
+    let articles = db
+        .article_page(ArticleScope::Library, 8, None)
+        .unwrap()
+        .items;
+    // All eight stories have the same score, date and insertion time.
+    let saved = &articles[3].stable_id;
+    db.set_read_later(saved, true).unwrap();
+    db.save_reading_position(
+        saved,
+        true,
+        ReadingPosition {
+            progress: 0.6,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let first = db.search_page("cafe", 3, None).unwrap();
+    assert_eq!(first.items, articles[..3]);
+    let second = db.search_page("cafe", 3, first.next.as_ref()).unwrap();
+    assert_eq!(&second.items[0].stable_id, saved);
+    assert_eq!(second.items[0].later, Some(false));
+    assert_eq!(
+        second.items[0].resume,
+        Some(ResumePoint {
+            percent: 60,
+            full_text: true
+        })
+    );
+    assert_eq!(second.items[1..], articles[4..6]);
+    let last = db.search_page("cafe", 3, second.next.as_ref()).unwrap();
+    assert_eq!(last.items, articles[6..]);
+    assert!(last.next.is_none());
+}
+
+#[test]
 fn ranked_search_can_exhaust_many_pages_and_history_tracks_only_opened_stories() {
     let mut db = Library::open(":memory:").unwrap();
     ingest_synthetic(&mut db, 315, 0);

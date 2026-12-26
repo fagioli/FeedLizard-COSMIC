@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.feedlizard.FeedLizardApplet</id>
+  <name>FeedLizard Panel Applet</name>
+  <summary>Check unread articles from the COSMIC panel</summary>
+  <developer id="io.github.fagioli">
+    <name>FeedLizard Project</name>
+  </developer>
+  <url type="homepage">https://github.com/fagioli/FeedLizard-COSMIC</url>
+  <url type="bugtracker">https://github.com/fagioli/FeedLizard-COSMIC/issues</url>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MPL-2.0</project_license>
+  <description>
+    <p>See your unread count, open a folder or refresh feeds from the COSMIC panel or dock. You can also preview up to three unread headlines.</p>
+    <p>The applet needs the FeedLizard reader. Add it to the panel in COSMIC Settings after installation.</p>
+  </description>
+  <launchable type="desktop-id">io.github.feedlizard.FeedLizardApplet.desktop</launchable>
+  <provides>
+    <binary>feedlizard-applet</binary>
+    <id>com.system76.CosmicApplet</id>
+  </provides>
+  <content_rating type="oars-1.1"/>
+</component>

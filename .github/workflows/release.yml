@@ -107,7 +107,7 @@ jobs:
           echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y --noninteractive --no-related flathub org.freedesktop.Platform//26.08
-      - name: Test packaged desktop launch and persistence
+      - name: Test packaged desktop launch, persistence and 1.0 upgrade
         env:
           ARCH: ${{ matrix.arch }}
           VERSION: ${{ needs.metadata.outputs.version }}
@@ -115,9 +115,6 @@ jobs:
         run: |
           cd bundles
           xvfb-run -a dbus-run-session -- ../scripts/test-flatpak-desktop.sh "FeedLizard-$VERSION-$ARCH.flatpak"
-      - name: Upgrade a populated RC2 Flatpak library
-        if: github.ref_name == 'v1.0.0'
-        run: xvfb-run -a dbus-run-session -- scripts/test-upgrade.sh bundles/*.flatpak
       - name: Save desktop rendering
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -186,15 +183,10 @@ jobs:
         with:
           name: deb-${{ matrix.arch }}
           path: dist
-      - name: Install from a clean system and import subscriptions
+      - name: Check fresh install, import and 1.0 upgrade
         run: |
           apt-get install -y --no-install-recommends ./dist/*.deb xvfb xauth dbus-x11 xdotool sqlite3
           xvfb-run -a dbus-run-session -- scripts/test-deb-desktop.sh
-      - name: Upgrade a populated RC2 Debian library
-        if: github.ref_name == 'v1.0.0'
-        run: |
-          apt-get install -y --no-install-recommends curl
-          xvfb-run -a dbus-run-session -- scripts/test-upgrade.sh dist/*.deb
 
   publish:
     needs: [metadata, validate, flatpak, desktop, deb-desktop]

@@ -14,6 +14,8 @@ on:
       - "scripts/build-flatpak-ci.sh"
       - "scripts/release-version.sh"
       - "scripts/test-reader.sh"
+      - "scripts/test-upgrade.sh"
+      - "fixtures/compatibility/library-v5.sql"
       - "scripts/test-flatpak-desktop.sh"
       - "THIRD_PARTY_NOTICES.md"
       - "flatpak/**"

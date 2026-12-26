@@ -20,7 +20,10 @@ for file in "$applet" "$entry" \
     test -s "$file"
     test "$(dpkg-query -S "$file")" = "feedlizard: $file"
 done
+grep -Fq '<id>com.system76.CosmicApplication</id>' "/usr/share/metainfo/$app.metainfo.xml"
+grep -Fq '<id>com.system76.CosmicApplet</id>' "/usr/share/metainfo/$panel.metainfo.xml"
 for id in "$app" "$panel"; do
+    cmp "$scripts/../data/$id.metainfo.xml" "/usr/share/metainfo/$id.metainfo.xml"
     cmp "$scripts/../data/io.github.feedlizard.FeedLizard.svg" "$icons/scalable/apps/$id.svg"
     cmp "$scripts/../data/io.github.feedlizard.FeedLizard.png" "$icons/512x512/apps/$id.png"
 done
@@ -39,3 +42,7 @@ cold=(library.opml)
 warm=(atom.xml)
 panel_service="$app.Integration"
 source "$scripts/test-reader.sh"
+
+database="$work/upgrade.sqlite3"
+launcher=(env LD_BIND_NOW=1 "FEEDLIZARD_DB_PATH=$database" feedlizard)
+source "$scripts/test-upgrade.sh"

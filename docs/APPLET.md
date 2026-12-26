@@ -111,6 +111,25 @@ For a separate installation, use the command that matches your method.
 
 Both commands leave the reader and your library in place.
 
+## COSMIC Flatpak distribution
+
+The reader and applet use the [Made for COSMIC identifiers](https://github.com/pop-os/libcosmic#made-for-cosmic-flatpak-ids)
+in their separate AppStream files. The desktop IDs stay the same.
+The installed applet still runs on the host, including with a Flatpak reader.
+
+[Issue 9](https://github.com/fagioli/FeedLizard-COSMIC/issues/9) also tracks
+a potential standalone applet for the [COSMIC Flatpak repository](https://github.com/pop-os/cosmic-flatpak).
+Before distributing one, test an applet-only build with the COSMIC base app,
+Wayland and session bus access limited to the required names. A running reader
+exposes `io.github.fagioli.FeedLizard-COSMIC.Integration`. Starting a closed
+reader currently depends on host commands that a sandbox cannot assume are
+installed. Verify a desktop activation path for both native and Flatpak
+readers without granting unrestricted host commands or home access.
+
+Check panel discovery, cold launch, unread counts, folder opening, refresh
+and removal in a clean COSMIC session. Test replacement of a host install
+separately to avoid duplicate panel entries.
+
 ## Developer checks
 
 The two integration tests below start private D-Bus sessions with
