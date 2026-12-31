@@ -135,7 +135,8 @@ enum Message {
     Filters,
     ToggleLayout,
     Cover(String, u32, bool),
-    DisplayScale(f32),
+    DisplayScale(window::Id, f32),
+    RefreshFullscreen(window::Id, f32),
     CoverHidden,
     GridScrolled(f32),
     Open(String),
@@ -341,7 +342,8 @@ impl cosmic::Application for FeedLizard {
             .map(|id| {
                 Task::batch([
                     app.set_window_title("FeedLizard".into(), id),
-                    window::scale_factor(id).map(|scale| Action::App(Message::DisplayScale(scale))),
+                    window::scale_factor(id)
+                        .map(move |scale| Action::App(Message::DisplayScale(id, scale))),
                 ])
             })
             .unwrap_or_default();
@@ -511,7 +513,26 @@ impl cosmic::Application for FeedLizard {
             }
             Message::Select(scope) => return self.select(scope),
             Message::Cover(url, width, lead) => self.media.cover(url, width, lead),
-            Message::DisplayScale(scale) => self.display_scale = scale,
+            Message::DisplayScale(id, scale) => {
+                if self.core.main_window_id() == Some(id) && self.display_scale != scale {
+                    self.display_scale = scale;
+                    if self.reading.book {
+                        return views::check_fullscreen(id, scale);
+                    }
+                }
+            }
+            Message::RefreshFullscreen(id, scale) => {
+                // The reader may have exited Book View or moved again during the query.
+                if self.core.main_window_id() == Some(id)
+                    && self.reading.book
+                    && self.display_scale == scale
+                {
+                    // COSMIC ignores a repeated fullscreen request. Send both
+                    // hints together without closing or reopening the book.
+                    return window::set_mode(id, window::Mode::Windowed)
+                        .chain(window::set_mode(id, window::Mode::Fullscreen));
+                }
+            }
             Message::CoverHidden => {}
             Message::GridScrolled(y) => self.library.grid_y = y,
             Message::ToggleLayout => {
@@ -582,7 +603,7 @@ impl cosmic::Application for FeedLizard {
                 // Showing the sidebar can remount the entire search toolbar.
                 if self.core.main_window_id() == Some(id) {
                     let scale = window::scale_factor(id)
-                        .map(|scale| Action::App(Message::DisplayScale(scale)));
+                        .map(move |scale| Action::App(Message::DisplayScale(id, scale)));
                     if self.reading.find_focused() && !self.dialogs.is_open() {
                         return Task::batch([scale, widget::text_input::focus(reading::find_id())]);
                     }

@@ -41,6 +41,13 @@ jobs:
       - name: Install build dependencies
         run: dnf install -y git rust cargo rustfmt clippy gcc pkgconf-pkg-config libxkbcommon-devel wayland-devel
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
+      # New advisories can land between the last CI run and a release tag.
+      # Check the shared lockfile once before publishing either architecture.
+      - name: Recheck dependency policy on the release tag
+        if: matrix.arch == 'x86_64'
+        run: |
+          dnf install -y cargo-deny
+          cargo deny --locked check
       - run: cargo fmt --check
       - run: cargo test --locked --workspace
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings

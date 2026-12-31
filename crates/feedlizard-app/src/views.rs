@@ -787,13 +787,54 @@ pub enum Shortcut {
     Up,
     Down,
 }
+// COSMIC can send a new fractional scale without a matching fullscreen
+// configure. Compare logical dimensions after the window event has settled.
+// A new fullscreen request leaves the active article and its anchor intact.
+pub fn check_fullscreen(id: window::Id, scale: f32) -> Job {
+    window::monitor_size(id).then(move |monitor| {
+        window::size(id).then(move |size| {
+            if !stale_fullscreen_size(size, monitor) {
+                return Task::none();
+            }
+            window::mode(id).then(move |mode| {
+                if mode == window::Mode::Fullscreen {
+                    Task::done(Action::App(Message::RefreshFullscreen(id, scale)))
+                } else {
+                    Task::none()
+                }
+            })
+        })
+    })
+}
+
+fn stale_fullscreen_size(size: Size, monitor: Option<Size>) -> bool {
+    let Some(output) = monitor else {
+        return false;
+    };
+    // Display modes may be reported before rotation. Allow a logical
+    // pixel of rounding when converting a fractional scale in either direction.
+    let matches = |width: f32, height: f32| {
+        (size.width - width).abs() <= 1. && (size.height - height).abs() <= 1.
+    };
+    size.width > 0.
+        && size.height > 0.
+        && output.width > 0.
+        && output.height > 0.
+        && !matches(output.width, output.height)
+        && !matches(output.height, output.width)
+}
+
 pub fn key_event(
     event: iced::Event,
     status: iced::event::Status,
     id: window::Id,
 ) -> Option<Message> {
-    if matches!(event, iced::Event::Window(window::Event::Resized(_))) {
-        return Some(Message::Resized(id));
+    match event {
+        iced::Event::Window(window::Event::Rescaled(scale)) => {
+            return Some(Message::DisplayScale(id, scale));
+        }
+        iced::Event::Window(window::Event::Resized(_)) => return Some(Message::Resized(id)),
+        _ => {}
     }
     let iced::Event::Keyboard(keyboard::Event::KeyPressed {
         key,
@@ -1237,6 +1278,37 @@ impl FeedLizard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fullscreen_detects_stale_geometry_in_both_scale_directions() {
+        let normal = Size::new(1280., 800.);
+        let scaled = Size::new(1024., 640.);
+        assert!(stale_fullscreen_size(normal, Some(scaled)));
+        assert!(stale_fullscreen_size(scaled, Some(normal)));
+        assert!(!stale_fullscreen_size(scaled, Some(scaled)));
+        assert!(!stale_fullscreen_size(normal, None));
+        assert!(!stale_fullscreen_size(normal, Some(Size::ZERO)));
+        assert!(!stale_fullscreen_size(Size::ZERO, Some(normal)));
+        let fractional = Size::new(1280. / 1.5, 800. / 1.5);
+        assert!(!stale_fullscreen_size(
+            Size::new(853., 533.),
+            Some(fractional)
+        ));
+        assert!(!stale_fullscreen_size(
+            Size::new(533., 853.),
+            Some(fractional)
+        ));
+    }
+
+    #[test]
+    fn scale_changes_reach_the_reader_even_when_a_widget_captures_input() {
+        let id = window::Id::unique();
+        let event = iced::Event::Window(window::Event::Rescaled(1.25));
+        assert!(matches!(
+            key_event(event, iced::event::Status::Captured, id),
+            Some(Message::DisplayScale(window, 1.25)) if window == id
+        ));
+    }
+
     #[test]
     fn image_save_shortcut_is_separate_from_starring() {
         assert!(matches!(

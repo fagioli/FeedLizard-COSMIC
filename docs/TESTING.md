@@ -23,7 +23,8 @@ machines people actually use.
 ## Check COSMIC on a real desktop
 
 - Add the applet while the reader is closed. Open FeedLizard from the panel. Check that the icon stays visible and that an unread count appears when new articles arrive. Try the button with your screen reader if you use one.
-- For normal use, set your display scale before entering Book View. In our Pop!_OS VM, changing scale while fullscreen could clip a page. **F11** twice restored the spread. Let us know if you see this on hardware.
+- On the published RC1, set the display scale before opening Book View. If the controls disappear, press **F11** twice.
+- When testing a build with the scaling fix, keep Book View open and switch from 100% to 125%, then 150% and back to 100%. Check that both toolbars stay visible and the original passage returns. Repeat with **Find** open, then turn a page and restart the reader to check your place.
 - At fractional scale, start a swipe at the edge of the paper, just inside the page.
 
 ## Try the page turn in RC1
