@@ -60,13 +60,62 @@ xdotool type 'testjkm'
 sleep 0.5
 expect_sql "SELECT is_read || is_starred $story" 11
 xdotool key Escape
+# Cross both the magazine heading and sidebar breakpoints with search active.
+sleep 0.5
+xdotool key v
+sleep 0.5
+xdotool key ctrl+f
+sleep 0.5
+timeout 15 xdotool windowsize --sync "$window" 420 620
+sleep 0.5
+timeout 15 xdotool windowsize --sync "$window" 1180 780
+sleep 0.5
+xdotool type 'vsm'
+sleep 0.5
+expect_sql "SELECT is_read || is_starred $story" 11
+xdotool key Escape
+sleep 0.5
+xdotool key v
+sleep 0.5
 timeout 15 xdotool windowsize --sync "$window" 420 620
 forward --add-feed
 sleep 0.5
+# Only current packages accept browser links. Keep the legacy upgrade fixture intact.
+if [[ -n ${panel_service:-} ]]; then
+    feeds_before=$(sqlite3 -readonly "$database" 'SELECT count(*) FROM feeds')
+    xdotool type draft
+    forward 'feedlizard://subscribe?url=https%3A%2F%2Fexample.com%2Fatom.xml'
+    sleep 0.5
+    xdotool key Escape
+    # Render the queued review, then remove and restore its origin label.
+    sleep 0.5
+    kill -0 "$pid"
+    xdotool key ctrl+a BackSpace
+    sleep 0.5
+    xdotool type example.org
+    sleep 0.5
+    expect_sql 'SELECT count(*) FROM feeds' "$feeds_before"
+fi
 xdotool key Escape
 stop
 
 start --starred
+# Exercise the same host-to-reader bus that the optional COSMIC applet uses.
+# The historical upgrade fixture only checks library state.
+if [[ -n ${panel_service:-} ]]; then
+    panel_call() {
+        dbus-send --session --print-reply --reply-timeout=3000 --dest="$panel_service" \
+            /io/github/feedlizard/FeedLizard/Integration \
+            "io.github.feedlizard.FeedLizard.Integration1.$1"
+    }
+    for attempt in {1..40}; do
+        if panel_call GetUnreadState 2>/dev/null | grep -q protocol_version; then break; fi
+        sleep 0.25
+    done
+    panel_call GetUnreadState | grep -q protocol_version
+    panel_call OpenFeedLizard >/dev/null
+    echo "Panel methods passed for $panel_service"
+fi
 expect_sql "SELECT is_read || is_starred $story" 11
 expect_sql 'PRAGMA integrity_check' ok
 stop

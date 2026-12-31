@@ -133,7 +133,7 @@ features = ["client_system"]
 optional = true
 
 [target."cfg(all(unix, not(any(target_os = \"redox\", target_family = \"wasm\", target_os = \"android\", target_vendor = \"apple\"))))".dependencies.xkbcommon]
-version = "0.7"
+version = "0.8"
 features = ["wayland"]
 optional = true
 

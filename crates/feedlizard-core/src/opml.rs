@@ -109,6 +109,11 @@ fn walk(
                 };
                 let custom_title = attribute(node, "feedlizard:customtitle")
                     .or_else(|| attribute(node, "customtitle"))
+                    // When both fields are supplied, text is the user's sidebar
+                    // label. The publisher can change its title independently.
+                    .or_else(|| attribute(node, "title").and_then(|_| attribute(node, "text")))
+                    .map(str::trim)
+                    .filter(|label| !label.is_empty())
                     .map(str::to_owned);
                 library.feeds.push(OpmlFeed {
                     title: resolved_title,

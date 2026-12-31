@@ -617,6 +617,76 @@ fn deterministic_10k_50k_100k_scales() {
     }
 }
 
+#[test]
+fn continue_reading_orders_by_activity_and_filters_the_latest_position() {
+    use feedlizard_storage::{ReadingPosition, ResumePoint};
+    let path = DatabasePath::new("continue");
+    let mut library = Library::open(&path).unwrap();
+    ingest_synthetic(&mut library, 5, 0);
+    let articles = library
+        .article_page(ArticleScope::Library, 10, None)
+        .unwrap()
+        .items;
+    let save = |i: usize, full, progress| {
+        library
+            .save_reading_position(
+                &articles[i].stable_id,
+                full,
+                ReadingPosition {
+                    progress,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+    };
+    save(0, false, 0.);
+    save(1, false, 0.45);
+    save(2, false, 0.999);
+    save(3, false, 0.65);
+    save(3, true, 1.);
+    save(1, true, 0.35);
+    save(1, false, 0.);
+    let first = library
+        .article_page(ArticleScope::Continue, 1, None)
+        .unwrap();
+    assert_eq!(first.items[0].stable_id, articles[1].stable_id);
+    assert_eq!(
+        first.items[0].resume,
+        Some(ResumePoint {
+            percent: 35,
+            full_text: true
+        })
+    );
+    let second = library
+        .article_page(ArticleScope::Continue, 1, first.next.as_ref())
+        .unwrap();
+    assert_eq!(second.items[0].stable_id, articles[2].stable_id);
+    assert_eq!(
+        second.items[0].resume,
+        Some(ResumePoint {
+            percent: 99,
+            full_text: false
+        })
+    );
+    assert!(second.next.is_none());
+    assert_eq!(library.unread_count(ArticleScope::Continue).unwrap(), 2);
+    assert_eq!(
+        library.mark_all_read(ArticleScope::Continue, 99).unwrap(),
+        2
+    );
+    assert_eq!(library.unread_count(ArticleScope::Library).unwrap(), 3);
+    drop(library);
+    let reopened = Library::open(&path).unwrap();
+    assert_eq!(
+        reopened
+            .article_page(ArticleScope::Continue, 10, None)
+            .unwrap()
+            .items
+            .len(),
+        2
+    );
+}
+
 fn ingest_synthetic(library: &mut Library, total: usize, offset: usize) {
     for batch_start in (0..total).step_by(1_000) {
         let count = (total - batch_start).min(1_000);
@@ -633,4 +703,317 @@ fn ingest_synthetic(library: &mut Library, total: usize, offset: usize) {
             )
             .unwrap();
     }
+}
+
+#[test]
+fn today_uses_half_open_local_bounds_for_paging_and_bulk_read() {
+    let path = DatabasePath::new("today");
+    let mut library = Library::open(&path).unwrap();
+    ingest_synthetic(&mut library, 5, 0);
+    let rows = library
+        .article_page(ArticleScope::Library, 5, None)
+        .unwrap()
+        .items;
+    let db = Connection::open(&path).unwrap();
+    for (row, (published, updated)) in rows.iter().zip([
+        (Some(99), Some(110)),
+        (Some(100), None),
+        (None, Some(199)),
+        (Some(200), None),
+        (None, None),
+    ]) {
+        db.execute(
+            "UPDATE articles SET published_at=?1,updated_at=?2,inserted_at=105 WHERE stable_id=?3",
+            rusqlite::params![published, updated, row.stable_id],
+        )
+        .unwrap();
+    }
+    let today = ArticleScope::Today {
+        start: 100,
+        end: 200,
+    };
+    let page = library.article_page(today, 2, None).unwrap();
+    assert_eq!(
+        page.items
+            .iter()
+            .map(|a| a.sort_timestamp)
+            .collect::<Vec<_>>(),
+        [199, 105]
+    );
+    let last = library.article_page(today, 2, page.next.as_ref()).unwrap();
+    assert_eq!(last.items.len(), 1);
+    assert_eq!(last.items[0].sort_timestamp, 100);
+    assert_eq!(library.unread_count(today).unwrap(), 3);
+    assert_eq!(library.mark_all_read(today, 300).unwrap(), 3);
+    assert_eq!(library.unread_count(today).unwrap(), 0);
+    assert_eq!(library.unread_count(ArticleScope::Library).unwrap(), 2);
+}
+
+#[test]
+fn read_later_is_persistent_ordered_and_independent_of_stars() {
+    let path = DatabasePath::new("later");
+    let mut library = Library::open(&path).unwrap();
+    ingest_synthetic(&mut library, 3, 0);
+    let rows = library
+        .article_page(ArticleScope::Library, 3, None)
+        .unwrap()
+        .items;
+    let first = &rows[0].stable_id;
+    let second = &rows[1].stable_id;
+    let feed = &rows[0].feed_stable_id;
+    let stale = library.set_read_later(first, true).unwrap().unwrap();
+    library.set_read_later(second, true).unwrap();
+    assert_eq!(library.set_read_later(first, true).unwrap(), None);
+    let page = library.article_page(ArticleScope::Later, 1, None).unwrap();
+    assert_eq!(page.items[0].stable_id, *second);
+    assert_eq!(
+        library
+            .article_page(ArticleScope::Later, 1, page.next.as_ref())
+            .unwrap()
+            .items[0]
+            .stable_id,
+        *first
+    );
+    library.set_read_later(first, false).unwrap();
+    let current = library.set_read_later(first, true).unwrap().unwrap();
+    assert!(
+        !library
+            .store_offline(first, stale, b"late response")
+            .unwrap()
+    );
+    assert_eq!(library.offline_document(first).unwrap(), None);
+    assert!(
+        !library
+            .store_download_if_missing(first, stale, b"removed")
+            .unwrap()
+    );
+    assert!(
+        library
+            .store_download_if_missing(first, current, b"first")
+            .unwrap()
+    );
+    assert!(library.store_offline(first, current, b"extracted").unwrap());
+    assert!(
+        !library
+            .store_download_if_missing(first, current, b"late")
+            .unwrap()
+    );
+    drop(library);
+    let mut library = Library::open(&path).unwrap();
+    assert_eq!(library.stats().unwrap().read_later, 2);
+    assert_eq!(library.stats().unwrap().starred, 0);
+    assert_eq!(library.unread_count(ArticleScope::Later).unwrap(), 2);
+    assert_eq!(library.mark_all_read(ArticleScope::Later, 1234).unwrap(), 2);
+    assert_eq!(library.unread_count(ArticleScope::Library).unwrap(), 1);
+    assert_eq!(library.full_article(first).unwrap().later_id, Some(current));
+    assert!(library.full_article(second).unwrap().later_id.is_some());
+    assert_eq!(
+        library.offline_document(first).unwrap().unwrap(),
+        b"extracted"
+    );
+    assert_eq!(library.cleanup_feed_retention(feed, i64::MAX).unwrap(), 1);
+    assert_eq!(library.cleanup_retention(i64::MAX, 100).unwrap(), 0);
+    assert_eq!(
+        library
+            .search("Searchable", 10)
+            .unwrap()
+            .iter()
+            .filter(|a| a.later == Some(true))
+            .count(),
+        1
+    );
+    library.set_read_later(first, false).unwrap();
+    assert!(library.offline_document(first).unwrap().is_none());
+    assert_eq!(library.cleanup_retention(i64::MAX, 100).unwrap(), 1);
+    library.remove_subscription(feed).unwrap();
+    assert_eq!(library.stats().unwrap().read_later, 0);
+}
+
+#[test]
+fn saved_filters_compose_across_pages_and_limit_bulk_actions() {
+    use feedlizard_storage::{ArticleFilter, SmartFolder};
+    let path = DatabasePath::new("smart");
+    let mut library = Library::open(&path).unwrap();
+    ingest_synthetic(&mut library, 210, 0);
+    let rows = library
+        .article_page(ArticleScope::Library, 200, None)
+        .unwrap()
+        .items;
+    let source = library.create_folder("Technology", None, 100).unwrap();
+    library
+        .move_feed(&rows[0].feed_stable_id, Some(source.id), 100)
+        .unwrap();
+    let mut entry = SmartFolder {
+        name: "Weekend reads".into(),
+        filter: ArticleFilter {
+            terms: "searchable CAFÉ".into(),
+            folder_id: Some(source.stable_id.clone()),
+            unread: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let key = library.save_smart_folder(&entry).unwrap();
+    assert!(library.save_smart_folder(&entry).is_err());
+    entry.id = Some(key);
+    let scope = ArticleScope::Filtered(&entry.filter);
+    assert_eq!(library.unread_count(scope).unwrap(), 210);
+    let page = library.article_page(scope, 100, None).unwrap();
+    let more = library
+        .article_page(scope, 100, page.next.as_ref())
+        .unwrap();
+    assert_eq!(more.items[0].stable_id, rows[100].stable_id);
+    assert_eq!(
+        library
+            .article_page(scope, 100, more.next.as_ref())
+            .unwrap()
+            .items
+            .len(),
+        10
+    );
+    library.rename_folder(source.id, "Systems", 200).unwrap();
+    library
+        .set_article_starred(&rows[2].stable_id, true, 201)
+        .unwrap();
+    for i in [2, 3] {
+        library.set_read_later(&rows[i].stable_id, true).unwrap();
+    }
+    entry.filter.starred = true;
+    entry.filter.later = true;
+    assert_eq!(library.save_smart_folder(&entry).unwrap(), key);
+    drop(library);
+    let mut library = Library::open(&path).unwrap();
+    assert_eq!(library.smart_folders().unwrap(), vec![entry.clone()]);
+    let scope = ArticleScope::Filtered(&entry.filter);
+    assert_eq!(library.unread_count(scope).unwrap(), 1);
+    assert_eq!(
+        library.article_page(scope, 100, None).unwrap().items[0].stable_id,
+        rows[2].stable_id
+    );
+    assert_eq!(library.mark_all_read(scope, 220).unwrap(), 1);
+    assert_eq!(library.unread_count(scope).unwrap(), 0);
+    assert_eq!(library.unread_count(ArticleScope::Library).unwrap(), 209);
+    library.delete_folder(source.id).unwrap();
+    entry.filter.starred = false;
+    entry.filter.later = false;
+    let missing = ArticleScope::Filtered(&entry.filter);
+    assert_eq!(library.unread_count(missing).unwrap(), 0);
+    assert_eq!(library.mark_all_read(missing, 225).unwrap(), 0);
+    library.delete_smart_folder(key).unwrap();
+    assert!(library.smart_folders().unwrap().is_empty());
+    assert!(library.save_smart_folder(&entry).is_err());
+    assert_eq!(library.stats().unwrap().articles, 210);
+    assert_eq!(library.stats().unwrap().read_later, 2);
+}
+
+#[test]
+fn smart_filter_uses_current_dates_and_new_arrivals_without_recreating_it() {
+    use feedlizard_storage::ArticleFilter;
+    let mut library = Library::open(":memory:").unwrap();
+    ingest_synthetic(&mut library, 3, 0);
+    let mut filter = ArticleFilter {
+        days: 7,
+        terms: "article".into(),
+        ..Default::default()
+    };
+    let scope = ArticleScope::Filtered(&filter);
+    assert_eq!(library.unread_count(scope).unwrap(), 0);
+    let now = jiff::Timestamp::now().as_second();
+    library.ingest_document("https://today.example/rss",r#"<rss version="2.0"><channel><title>Today</title><item><title>New article</title><guid>new</guid></item></channel></rss>"#,now).unwrap();
+    assert_eq!(library.unread_count(scope).unwrap(), 1);
+    let feed = library.article_page(scope, 10, None).unwrap().items[0]
+        .feed_stable_id
+        .clone();
+    filter.feed_id = Some(feed);
+    filter.days = 0;
+    assert_eq!(
+        library
+            .unread_count(ArticleScope::Filtered(&filter))
+            .unwrap(),
+        1
+    );
+    filter.terms = "article OR wildcard".into();
+    assert_eq!(
+        library
+            .unread_count(ArticleScope::Filtered(&filter))
+            .unwrap(),
+        0
+    );
+    assert!(
+        library
+            .mark_all_read(ArticleScope::Filtered(&ArticleFilter::default()), now)
+            .is_err()
+    );
+    assert_eq!(library.unread_count(ArticleScope::Library).unwrap(), 4);
+}
+
+#[test]
+fn ranked_search_keeps_ties_and_reading_state_across_page_boundaries() {
+    use feedlizard_storage::{ReadingPosition, ResumePoint};
+    let mut db = Library::open(":memory:").unwrap();
+    ingest_synthetic(&mut db, 8, 0);
+    let articles = db
+        .article_page(ArticleScope::Library, 8, None)
+        .unwrap()
+        .items;
+    // All eight stories have the same score, date and insertion time.
+    let saved = &articles[3].stable_id;
+    db.set_read_later(saved, true).unwrap();
+    db.save_reading_position(
+        saved,
+        true,
+        ReadingPosition {
+            progress: 0.6,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let first = db.search_page("cafe", 3, None).unwrap();
+    assert_eq!(first.items, articles[..3]);
+    let second = db.search_page("cafe", 3, first.next.as_ref()).unwrap();
+    assert_eq!(&second.items[0].stable_id, saved);
+    assert_eq!(second.items[0].later, Some(false));
+    assert_eq!(
+        second.items[0].resume,
+        Some(ResumePoint {
+            percent: 60,
+            full_text: true
+        })
+    );
+    assert_eq!(second.items[1..], articles[4..6]);
+    let last = db.search_page("cafe", 3, second.next.as_ref()).unwrap();
+    assert_eq!(last.items, articles[6..]);
+    assert!(last.next.is_none());
+}
+
+#[test]
+fn ranked_search_can_exhaust_many_pages_and_history_tracks_only_opened_stories() {
+    let mut db = Library::open(":memory:").unwrap();
+    ingest_synthetic(&mut db, 315, 0);
+    let mut ids = Vec::new();
+    let mut after = None;
+    loop {
+        let page = db.search_page("Searchable", 100, after.as_ref()).unwrap();
+        ids.extend(page.items.into_iter().map(|i| i.stable_id));
+        after = page.next;
+        if after.is_none() {
+            break;
+        }
+    }
+    assert_eq!(ids.len(), 315);
+    assert_eq!(
+        ids.iter().collect::<std::collections::HashSet<_>>().len(),
+        315
+    );
+    for i in [0, 1, 0] {
+        db.record_visit(&ids[i], "place").unwrap();
+    }
+    let visits = db.article_page(ArticleScope::History, 5, None).unwrap();
+    assert_eq!(visits.items.len(), 2);
+    assert_eq!(visits.items[0].stable_id, ids[0]);
+    assert_eq!(db.unread_count(ArticleScope::History).unwrap(), 2);
+    db.clear_history().unwrap();
+    assert!(db.setting("session").unwrap().is_none());
+    assert_eq!(db.unread_count(ArticleScope::History).unwrap(), 0);
+    assert_eq!(db.stats().unwrap().articles, 315);
 }

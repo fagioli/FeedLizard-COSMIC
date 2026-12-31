@@ -1,6 +1,6 @@
-app-id: io.github.feedlizard.FeedLizard
+app-id: io.github.fagioli.FeedLizard-COSMIC
 runtime: org.freedesktop.Platform
-runtime-version: '25.08'
+runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
@@ -9,6 +9,7 @@ finish-args:
   - --share=network
   - --socket=wayland
   - --socket=fallback-x11
+  - --share=ipc
 modules:
   - name: feedlizard
     buildsystem: simple
@@ -22,10 +23,10 @@ modules:
       - install -Dm755 target/release/feedlizard /app/bin/feedlizard
       - FEEDLIZARD_LIBCOSMIC=cargo/vendor/libcosmic scripts/install-cosmic-assets.sh /app/share/icons /app/share/doc/feedlizard
       - install -m644 LICENSE THIRD_PARTY_NOTICES.md /app/share/doc/feedlizard/
-      - install -Dm644 data/io.github.feedlizard.FeedLizard.desktop /app/share/applications/io.github.feedlizard.FeedLizard.desktop
-      - install -Dm644 data/io.github.feedlizard.FeedLizard.metainfo.xml /app/share/metainfo/io.github.feedlizard.FeedLizard.metainfo.xml
-      - install -Dm644 data/io.github.feedlizard.FeedLizard.svg /app/share/icons/hicolor/scalable/apps/io.github.feedlizard.FeedLizard.svg
-      - install -Dm644 data/io.github.feedlizard.FeedLizard.png /app/share/icons/hicolor/512x512/apps/io.github.feedlizard.FeedLizard.png
+      - install -Dm644 data/io.github.fagioli.FeedLizard-COSMIC.desktop /app/share/applications/io.github.fagioli.FeedLizard-COSMIC.desktop
+      - install -Dm644 data/io.github.fagioli.FeedLizard-COSMIC.metainfo.xml /app/share/metainfo/io.github.fagioli.FeedLizard-COSMIC.metainfo.xml
+      - install -Dm644 data/io.github.feedlizard.FeedLizard.svg /app/share/icons/hicolor/scalable/apps/io.github.fagioli.FeedLizard-COSMIC.svg
+      - install -Dm644 data/io.github.feedlizard.FeedLizard.png /app/share/icons/hicolor/512x512/apps/io.github.fagioli.FeedLizard-COSMIC.png
     sources:
       - type: dir
         path: ..

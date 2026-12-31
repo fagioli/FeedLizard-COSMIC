@@ -21,6 +21,15 @@ pub fn selection(story: &str) -> Job {
         row: None,
     })
 }
+pub fn section_id(index: usize) -> Id {
+    Id::new(format!("article-section-{index}"))
+}
+pub fn section(index: usize) -> Job {
+    operate(Reveal {
+        target: Target::Section(section_id(index)),
+        row: None,
+    })
+}
 pub fn dialog_focus() -> Job {
     operate(Reveal {
         target: Target::Dialog,
@@ -30,6 +39,7 @@ pub fn dialog_focus() -> Job {
 
 enum Target {
     Story(Id),
+    Section(Id),
     Dialog,
 }
 
@@ -51,7 +61,9 @@ fn offset(row: Rectangle, bounds: Rectangle, y: f32) -> Option<f32> {
 }
 
 fn dialog_list(id: Option<&Id>) -> bool {
-    id == Some(&Id::new("discover-list")) || id == Some(&Id::new("dialog-scroll"))
+    id == Some(&Id::new("discover-list"))
+        || id == Some(&Id::new("dialog-scroll"))
+        || id == Some(&Id::new("article-contents"))
 }
 
 impl<T> Operation<T> for Reveal {
@@ -59,7 +71,7 @@ impl<T> Operation<T> for Reveal {
         op(self)
     }
     fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
-        if let Target::Story(story) = &self.target
+        if let Target::Story(story) | Target::Section(story) = &self.target
             && id == Some(story)
         {
             self.row = Some(bounds)
@@ -87,6 +99,7 @@ impl<T> Operation<T> for Reveal {
     ) {
         let list = match self.target {
             Target::Story(_) => id == Some(&Id::new("stories")),
+            Target::Section(_) => id == Some(&Id::new("article-contents")),
             Target::Dialog => dialog_list(id),
         };
         if list

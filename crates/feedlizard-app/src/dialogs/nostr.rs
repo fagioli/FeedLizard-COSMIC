@@ -154,6 +154,10 @@ impl Backup {
                     .push(text::caption(public.as_str()).wrapping(Wrapping::WordOrGlyph))
                     .push(text::body(format!("Each manual backup sends encrypted subscriptions, folders and custom names to {relay_count} relays. Keep your own copy since relays may remove older backups.")))
                     .push(button::standard("Restore from Nostr…").on_press(Msg::Restore))
+                    .push(w::divider::horizontal::light())
+                    .push(text::heading("Reading sync"))
+                    .push(text::body("Merge read status, stars and positions for matching articles using this key. Send up to 160 recent changes encrypted. Relays see your public identity and timing and may keep events indefinitely."))
+                    .push(button::standard("Sync Reading Now").on_press(Msg::SyncReading))
                     .push(button::text("Remove Key…").on_press(Msg::RemoveKey));
                 sheet("Nostr Backup", body, 420.0).secondary_action(close())
                     .primary_action(button::suggested("Back Up Now").on_press(Msg::BackUp)).into()
@@ -184,6 +188,7 @@ impl Dialogs {
                 "Saving the key in Linux Secret Service…"
             }
             Nostr::FindRestore => "Checking relays for encrypted backups…",
+            Nostr::SyncReading => "Syncing reading activity…",
             Nostr::BackUpNow => "Publishing the encrypted backup…",
             Nostr::PreviewRestore(_) => "Checking the backup against your library…",
             Nostr::ConfirmRestore => "Merging your subscriptions…",
@@ -247,6 +252,7 @@ impl Dialogs {
             }
             (Msg::Submit, Backup::Remove) => Nostr::RemoveKey,
             (Msg::Restore, Backup::Manage(_)) => Nostr::FindRestore,
+            (Msg::SyncReading, Backup::Manage(_)) => Nostr::SyncReading,
             (Msg::BackUp, Backup::Manage(_)) => Nostr::BackUpNow,
             (Msg::Preview(index), Backup::History { snapshots, .. }) => {
                 let Some(snapshot) = snapshots.get(index) else {
@@ -305,6 +311,29 @@ impl Dialogs {
                 effects.push(Effect::Toast(format!(
                     "Restored {} · {duplicates} already present",
                     count(added, "feed")
+                )));
+                None
+            }
+            NostrEvent::Synced {
+                applied,
+                sent,
+                confirmed,
+                partial,
+            } => {
+                let status = if sent == 0 {
+                    "Nothing to send".to_owned()
+                } else if confirmed == 0 {
+                    "Upload unconfirmed. Try again.".to_owned()
+                } else {
+                    format!("Sent {sent} to {confirmed} relays")
+                };
+                let caution = if partial {
+                    " · Some relays unavailable"
+                } else {
+                    ""
+                };
+                effects.push(Effect::Toast(format!(
+                    "Updated {applied} · {status}{caution}"
                 )));
                 None
             }

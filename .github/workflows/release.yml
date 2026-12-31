@@ -21,7 +21,7 @@ jobs:
       - id: version
         run: |
           version="$(scripts/release-version.sh)"
-          display_version="$(printf '%s' "$version" | sed -E -e 's/-beta\.([0-9]+)$/ Beta \1/' -e 's/-rc\.([0-9]+)$/ RC \1/')"
+          display_version="$(printf '%s' "$version" | sed -E -e 's/-beta\.([0-9]+)$/ Beta \1/' -e 's/-rc\.([0-9]+)\.([0-9]+)$/ RC \1 (build \2)/' -e 's/-rc\.([0-9]+)$/ RC \1/')"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "display-version=$display_version" >> "$GITHUB_OUTPUT"
 
@@ -41,6 +41,13 @@ jobs:
       - name: Install build dependencies
         run: dnf install -y git rust cargo rustfmt clippy gcc pkgconf-pkg-config libxkbcommon-devel wayland-devel
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
+      # New advisories can land between the last CI run and a release tag.
+      # Check the shared lockfile once before publishing either architecture.
+      - name: Recheck dependency policy on the release tag
+        if: matrix.arch == 'x86_64'
+        run: |
+          dnf install -y cargo-deny
+          cargo deny --locked check
       - run: cargo fmt --check
       - run: cargo test --locked --workspace
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -58,20 +65,16 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08
       options: --privileged
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.0
-      - name: Build release bundle
-        uses: flatpak/flatpak-github-actions/flatpak-builder@401fe28a8384095fc1531b9d320b292f0ee45adb # v6.5
         with:
-          manifest-path: flatpak/io.github.feedlizard.FeedLizard.yml
-          bundle: FeedLizard-${{ needs.metadata.outputs.version }}-${{ matrix.arch }}.flatpak
-          upload-artifact: false
-          arch: ${{ matrix.arch }}
-          branch: release
-          cache-key: feedlizard-release-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'flatpak/io.github.feedlizard.FeedLizard.yml', 'flatpak/cargo-sources.json') }}
-          verbose: true
+          persist-credentials: false
+      - name: Build release bundle
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: scripts/build-flatpak-ci.sh
       - name: Upload release bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -110,8 +113,8 @@ jobs:
           fi
           echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y --noninteractive --no-related flathub org.freedesktop.Platform//25.08
-      - name: Test packaged desktop launch and persistence
+          flatpak install --user -y --noninteractive --no-related flathub org.freedesktop.Platform//26.08
+      - name: Test packaged desktop launch, persistence and 1.0 upgrade
         env:
           ARCH: ${{ matrix.arch }}
           VERSION: ${{ needs.metadata.outputs.version }}
@@ -119,9 +122,6 @@ jobs:
         run: |
           cd bundles
           xvfb-run -a dbus-run-session -- ../scripts/test-flatpak-desktop.sh "FeedLizard-$VERSION-$ARCH.flatpak"
-      - name: Upgrade a populated RC2 Flatpak library
-        if: github.ref_name == 'v1.0.0'
-        run: xvfb-run -a dbus-run-session -- scripts/test-upgrade.sh bundles/*.flatpak
       - name: Save desktop rendering
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -190,15 +190,10 @@ jobs:
         with:
           name: deb-${{ matrix.arch }}
           path: dist
-      - name: Install from a clean system and import subscriptions
+      - name: Check fresh install, import and 1.0 upgrade
         run: |
           apt-get install -y --no-install-recommends ./dist/*.deb xvfb xauth dbus-x11 xdotool sqlite3
           xvfb-run -a dbus-run-session -- scripts/test-deb-desktop.sh
-      - name: Upgrade a populated RC2 Debian library
-        if: github.ref_name == 'v1.0.0'
-        run: |
-          apt-get install -y --no-install-recommends curl
-          xvfb-run -a dbus-run-session -- scripts/test-upgrade.sh dist/*.deb
 
   publish:
     needs: [metadata, validate, flatpak, desktop, deb-desktop]
@@ -231,6 +226,16 @@ jobs:
           done
           sha256sum "FeedLizard-$VERSION-"{x86_64,aarch64}.flatpak feedlizard_*.deb > SHA256SUMS
           test "$(wc -l < SHA256SUMS)" -eq 4
+      - name: Package the temporary Firefox extension for beta testers
+        if: contains(needs.metadata.outputs.version, '-beta.')
+        id: firefox
+        run: |
+          version=$(jq -er .version firefox/extension/manifest.json)
+          [[ "$version" =~ ^[0-9]+([.][0-9]+){2}$ ]]
+          zip="FeedLizard-Firefox-$version-temporary.zip"
+          git archive --format=zip --output="release-assets/$zip" HEAD:firefox/extension
+          (cd release-assets && sha256sum "$zip" >> SHA256SUMS)
+          echo "path=release-assets/$zip" >> "$GITHUB_OUTPUT"
       - name: Use prepared release notes when available
         id: notes
         env:
@@ -251,3 +256,4 @@ jobs:
             release-assets/FeedLizard-*.flatpak
             release-assets/feedlizard_*.deb
             release-assets/SHA256SUMS
+            ${{ steps.firefox.outputs.path }}

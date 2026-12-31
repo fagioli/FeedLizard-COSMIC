@@ -246,6 +246,9 @@ mod tests {
         applet.status = Status::Live(
             owner.clone(),
             IntegrationState {
+                headlines: vec![],
+                refreshing: false,
+                supports_later: true,
                 protocol_version: 1,
                 total_unread: 0,
                 folders: vec![],
@@ -299,6 +302,9 @@ mod tests {
             Status::Live(
                 ":1.7".into(),
                 IntegrationState {
+                    headlines: vec![],
+                    refreshing: false,
+                    supports_later: true,
                     protocol_version: 1,
                     total_unread,
                     folders: vec![],

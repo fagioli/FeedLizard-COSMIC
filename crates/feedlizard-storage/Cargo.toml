@@ -9,5 +9,5 @@ publish = false
 [dependencies]
 jiff = "1.1.1"
 feedlizard-core = { path = "../feedlizard-core" }
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled","backup"] }
 tempfile = "3"

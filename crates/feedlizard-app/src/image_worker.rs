@@ -64,6 +64,7 @@ enum Command {
     Reader(Request),
     ClearReader,
     ClearThumbnails,
+    CancelThumbnail(String),
 }
 
 #[derive(Default)]
@@ -91,6 +92,16 @@ impl Queue {
                 for request in self.reader.drain(..) {
                     self.pending.remove(&request);
                 }
+            }
+            Command::CancelThumbnail(url) => {
+                self.thumbnails.retain(|request| {
+                    if request.url == url {
+                        self.pending.remove(request);
+                        false
+                    } else {
+                        true
+                    }
+                });
             }
             Command::ClearThumbnails => {
                 for request in self.thumbnails.drain(..) {
@@ -169,6 +180,10 @@ impl ImageWorker {
 
     pub fn clear_reader_queue(&self) {
         let _ = self.sender.send(Command::ClearReader);
+    }
+
+    pub fn cancel_thumbnail(&self, url: String) {
+        let _ = self.sender.send(Command::CancelThumbnail(url));
     }
 
     pub fn clear_thumbnail_queue(&self) {
@@ -288,6 +303,25 @@ mod tests {
         assert_eq!(queue.next(4), None);
         queue.apply(Command::Reader(hero.clone()));
         assert_eq!(queue.next(4), Some(hero));
+    }
+
+    #[test]
+    fn abandoning_a_cover_skips_queued_work_but_preserves_reader_and_retry() {
+        let mut queue = Queue::default();
+        let cover = request("old-feed", 640);
+        let reader = request("old-feed", 1200);
+        let next = request("new-feed", 640);
+        queue.apply(Command::Thumbnail(cover.clone()));
+        queue.apply(Command::Reader(reader.clone()));
+        queue.apply(Command::Thumbnail(next.clone()));
+        queue.apply(Command::CancelThumbnail(cover.url.clone()));
+        assert_eq!(queue.next(1), Some(reader.clone()));
+        queue.finish(&reader);
+        assert_eq!(queue.next(1), Some(next.clone()));
+        queue.finish(&next);
+        assert_eq!(queue.next(1), None);
+        queue.apply(Command::Thumbnail(cover.clone()));
+        assert_eq!(queue.next(1), Some(cover));
     }
 
     #[test]

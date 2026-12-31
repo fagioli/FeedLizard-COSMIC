@@ -1,0 +1,63 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+:root {
+  color-scheme: light dark;
+  font: 14px/1.4 system-ui, sans-serif;
+  --paper: light-dark(#faf9fd, #1e1c24);
+  --ink: light-dark(#261f31, #faf7ff);
+  --muted: light-dark(#635d70, #c3bdcf);
+  --card: light-dark(#fff, #2c2934);
+  --accent: light-dark(#6731b7, #d0afff);
+  --edge: light-dark(#e3ddec, #474151);
+  --hover: light-dark(#f1e9ff, #3b304f);
+  --success: light-dark(#09634d, #76f1c6);
+  background: var(--paper);
+  color: var(--ink);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { width: 366px; margin: 0; padding: 16px; }
+header, .info, footer { display: flex; gap: 9px; align-items: center; }
+header div, .feed { min-width: 0; }
+header { margin-bottom: 15px; }
+header img { flex: none; }
+h1, h2, p { margin: 0; }
+h1 { font-size: 18px; letter-spacing: -.4px; }
+h2 { font-size: 14px; margin-bottom: 9px; }
+p, .path, #help { font-size: 12px; color: var(--muted); }
+#source, .path { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#count { margin-left: auto; font-size: 12px; background: var(--hover); border-radius: 20px;
+  font-weight: 650; padding: 4px 10px; color: var(--accent); white-space: nowrap; }
+#search { position: relative; margin-bottom: 10px; }
+#search svg { position: absolute; left: 10px; top: 10px; color: var(--muted); pointer-events: none; }
+input { font: inherit; color: inherit; width: 100%; border-radius: 10px; height: 38px;
+  border: 1px solid var(--edge); background: var(--card); padding: 0 10px; }
+#filter { padding-left: 36px; font-size: 13px; }
+#feeds { display: grid; grid-template-columns: minmax(0,1fr); gap: 7px; max-height: 356px;
+  overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.choice { display: grid; grid-template-columns: minmax(0,1fr) 42px; align-items: center;
+  background: var(--card); border-radius: 12px; border: 1px solid var(--edge); }
+.feed { padding: 11px 12px; color: inherit; border-radius: 11px; text-align: start; }
+.info { margin-top: 5px; gap: 7px; }
+.format { color: var(--accent); font-weight: 750; font-size: 11px; white-space: nowrap; }
+strong { display: block; overflow-wrap: anywhere; }
+button { background: transparent; border: 0; font: inherit; cursor: pointer; }
+.copy { width: 34px; height: 34px; border-radius: 9px; color: var(--muted); }
+svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8;
+  vertical-align: middle; stroke-linecap: round; stroke-linejoin: round; }
+.copy:not(.copied) .check, .copied svg:not(.check) { display: none; }
+button:hover { background: var(--hover); color: var(--accent); }
+.copied, .copied:hover { color: var(--success); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+footer { justify-content: space-between; margin-top: 10px; }
+#tips, #manual { margin-top: 7px; }
+#help, #reset { padding: 4px 7px; border-radius: 7px; color: var(--accent); font-weight: 650; }
+#empty { padding: 28px 0; text-align: center; }
+#reset { margin-top: 6px; }
+
+/* The keyboard window can be tiled or resized by the desktop. */
+.keyboard body { width: 100%; height: 100vh; display: flex; flex-direction: column; }
+.keyboard main { min-height: 0; display: flex; flex: 1; flex-direction: column; }
+.keyboard main > * { flex-shrink: 0; }
+.keyboard #feeds { flex: 0 1 auto; max-height: none; grid-auto-rows: max-content; min-height: 72px; }
+.keyboard footer { margin-top: auto; padding-top: 10px; }
+.keyboard #empty { padding: 20px 0; }

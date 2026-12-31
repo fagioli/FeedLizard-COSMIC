@@ -18,7 +18,7 @@ binary=$(realpath "${FEEDLIZARD_BINARY:-${CARGO_TARGET_DIR:-target}/release/feed
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 root=$work/package
-app_id=io.github.feedlizard.FeedLizard
+app_id=io.github.fagioli.FeedLizard-COSMIC
 
 exe="$root/usr/libexec/feedlizard/feedlizard"
 install -Dm755 "$binary" "$exe"
@@ -37,8 +37,8 @@ LAUNCH
 chmod 755 "$root/usr/bin/feedlizard"
 install -Dm644 "data/$app_id.desktop" "$root/usr/share/applications/$app_id.desktop"
 install -Dm644 "data/$app_id.metainfo.xml" "$root/usr/share/metainfo/$app_id.metainfo.xml"
-install -Dm644 "data/$app_id.svg" "$root/usr/share/icons/hicolor/scalable/apps/$app_id.svg"
-install -Dm644 "data/$app_id.png" "$root/usr/share/icons/hicolor/512x512/apps/$app_id.png"
+install -Dm644 "data/io.github.feedlizard.FeedLizard.svg" "$root/usr/share/icons/hicolor/scalable/apps/$app_id.svg"
+install -Dm644 "data/io.github.feedlizard.FeedLizard.png" "$root/usr/share/icons/hicolor/512x512/apps/$app_id.png"
 docs=$root/usr/share/doc/feedlizard
 install -Dm644 LICENSE "$docs/copyright"
 install -m644 THIRD_PARTY_NOTICES.md TRADEMARKS.md "$docs/"

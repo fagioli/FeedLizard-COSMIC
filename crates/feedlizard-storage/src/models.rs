@@ -1,3 +1,4 @@
+use crate::ArticleFilter;
 use feedlizard_core::parser::FeedFormat;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,6 +12,8 @@ pub struct FolderRecord {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeedRecord {
+    pub favorite: bool,
+    pub notify: bool,
     pub stable_id: String,
     pub normalized_url: String,
     pub fetch_url: String,
@@ -45,6 +48,8 @@ pub struct RefreshMetadata {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArticleListItem {
+    /// Estimated size of the text available in this edition, before visiting a site.
+    pub edition_words: usize,
     pub stable_id: String,
     pub feed_stable_id: String,
     pub feed_name: String,
@@ -56,7 +61,10 @@ pub struct ArticleListItem {
     pub thumbnail_url: Option<String>,
     pub is_unread: bool,
     pub is_starred: bool,
+    /// None outside Read Later, otherwise whether full text is cached.
+    pub later: Option<bool>,
     pub sort_timestamp: i64,
+    pub resume: Option<ResumePoint>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,9 +87,31 @@ pub struct FullArticle {
     pub enclosure_type: Option<String>,
     pub is_read: bool,
     pub is_starred: bool,
+    /// Identifies this save, so delayed downloads cannot replace a newer copy.
+    pub later_id: Option<i64>,
 }
 
-/// Relative scroll offset or, after a page turn, a stable text offset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ResumePoint {
+    pub percent: u8,
+    pub full_text: bool,
+}
+
+impl ResumePoint {
+    pub fn new(progress: f32, full_text: bool) -> Self {
+        let percent = if progress <= 0. {
+            0
+        } else if progress >= 1. {
+            100
+        } else {
+            (progress * 100.).round().clamp(1., 99.) as u8
+        };
+        Self { percent, full_text }
+    }
+}
+
+/// Relative progress with an optional reader anchor. Pages use a text offset,
+/// Scroll uses a block and an offset within or just before it.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ReadingPosition {
     pub progress: f32,
@@ -92,8 +122,14 @@ pub struct ReadingPosition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArticleScope<'a> {
     Library,
+    Morning { start: i64, end: i64 },
     Unread,
     Starred,
+    Continue,
+    History,
+    Today { start: i64, end: i64 },
+    Later,
+    Filtered(&'a ArticleFilter),
     Feed(&'a str),
     Folder(i64),
 }
@@ -132,6 +168,7 @@ pub struct LibraryStats {
     pub articles: i64,
     pub unread: i64,
     pub starred: i64,
+    pub read_later: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

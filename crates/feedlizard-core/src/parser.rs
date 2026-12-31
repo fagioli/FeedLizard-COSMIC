@@ -45,6 +45,9 @@ pub struct ParsedArticle {
     pub published_at: Option<i64>,
     pub updated_at: Option<i64>,
     pub summary: Option<String>,
+    /// Original description when it is the only formatted body. List previews
+    /// and search still use the compact, plain-text summary.
+    pub formatted_summary: Option<String>,
     pub content: Option<String>,
     pub image: Option<ImageCandidate>,
     pub image_candidates: Vec<ImageCandidate>,
@@ -219,13 +222,13 @@ fn parse_xml_article(node: Node<'_, '_>, source: &str, format: FeedFormat) -> Pa
     } else {
         child_text(node, "link").and_then(|v| resolve(source, &v))
     };
-    let author = if format == FeedFormat::Atom {
+    let author_raw = if format == FeedFormat::Atom {
         child(node, "author").and_then(|a| child_text(a, "name"))
     } else {
         child_text(node, "creator").or_else(|| child_text(node, "author"))
     }
-    .and_then(clean_optional)
-    .map(|v| plain_text(&v));
+    .and_then(clean_optional);
+    let author = author_raw.as_deref().map(plain_text);
     let published_at = child_text(
         node,
         if format == FeedFormat::Atom {
@@ -245,17 +248,25 @@ fn parse_xml_article(node: Node<'_, '_>, source: &str, format: FeedFormat) -> Pa
     )
     .and_then(|v| parse_date(&v));
     let published_at = published_at.or(updated_at);
-    let summary_raw = child_text(
+    let summary_raw = child(
         node,
         if format == FeedFormat::Atom {
             "summary"
         } else {
             "description"
         },
-    );
-    let content = child_text(node, "encoded")
-        .or_else(|| child_text(node, "content"))
-        .and_then(clean_optional);
+    )
+    .and_then(article_body);
+    let content = child(node, "encoded").and_then(article_body).or_else(|| {
+        node.children()
+            .filter(|n| {
+                n.is_element()
+                    && name(*n).eq_ignore_ascii_case("content")
+                    && attr(*n, "url").is_none()
+                    && attr(*n, "medium").is_none()
+            })
+            .find_map(article_body)
+    });
     let summary = summary_raw
         .as_deref()
         .or(content.as_deref())
@@ -288,13 +299,27 @@ fn parse_xml_article(node: Node<'_, '_>, source: &str, format: FeedFormat) -> Pa
             .filter(|n| name(*n) == "category")
             .filter_map(|n| attr(n, "term").map(str::to_owned).or_else(|| node_text(n))),
     );
-    let stable_id = parser_stable_id(
-        explicit_id.as_deref(),
-        url.as_deref(),
-        &title,
-        published_at,
-        author.as_deref(),
-    );
+    let stable_id = if explicit_id.as_deref().is_none_or(|s| s.trim().is_empty()) && url.is_none() {
+        let legacy = title_raw
+            .as_deref()
+            .map(identity_text)
+            .filter(|t| !t.is_empty());
+        parser_stable_id(
+            None,
+            None,
+            legacy.as_deref().unwrap_or("Untitled Article"),
+            published_at,
+            author_raw.as_deref().map(identity_text).as_deref(),
+        )
+    } else {
+        parser_stable_id(
+            explicit_id.as_deref(),
+            url.as_deref(),
+            &title,
+            published_at,
+            author.as_deref(),
+        )
+    };
     ParsedArticle {
         stable_id,
         title,
@@ -303,6 +328,8 @@ fn parse_xml_article(node: Node<'_, '_>, source: &str, format: FeedFormat) -> Pa
         published_at,
         updated_at,
         summary,
+        formatted_summary: summary_raw
+            .filter(|raw| content.is_none() && raw.contains(['<', '&', '\n', '\r'])),
         content,
         image,
         image_candidates: candidates,
@@ -382,14 +409,21 @@ fn parse_json(input: &str, source: &str) -> Result<ParsedFeed, CoreError> {
             .unwrap_or_else(|| "Untitled Article".into());
         let published_at = item.date_published.as_deref().and_then(parse_date);
         let updated_at = item.date_modified.as_deref().and_then(parse_date);
-        let content = item
-            .content_html
-            .or(item.content_text)
-            .and_then(clean_optional);
+        let content = item.content_html.and_then(clean_optional).or_else(|| {
+            item.content_text
+                .and_then(clean_optional)
+                .and_then(literal_body)
+        });
         let summary = item
             .summary
+            .map(|s| decode_references(&s))
             .and_then(clean_optional)
             .or_else(|| content.as_deref().map(plain_text).and_then(clean_optional));
+        let formatted_summary = summary
+            .as_ref()
+            .filter(|s| content.is_none() && s.contains(['<', '&']))
+            .cloned()
+            .and_then(literal_body);
         let author = item
             .authors
             .and_then(|v| {
@@ -451,6 +485,7 @@ fn parse_json(input: &str, source: &str) -> Result<ParsedFeed, CoreError> {
             published_at,
             updated_at,
             summary,
+            formatted_summary,
             content,
             image,
             image_candidates: candidates,
@@ -542,7 +577,10 @@ fn inline_images(
     let base = article_url.unwrap_or(feed_url);
     let mut out = Vec::new();
     let mut rest = html;
-    while let Some(at) = rest.to_ascii_lowercase().find("<img") {
+    // Search a single ASCII-folded copy. Rebuilding the entire remaining
+    // string for each image is quadratic for long photo feeds.
+    let lower = html.to_ascii_lowercase();
+    while let Some(at) = lower[html.len() - rest.len()..].find("<img") {
         rest = &rest[at + 4..];
         let Some(end) = rest.find('>') else { break };
         let tag = &rest[..end];
@@ -632,6 +670,37 @@ fn child<'a, 'input>(node: Node<'a, 'input>, key: &str) -> Option<Node<'a, 'inpu
 fn child_text(node: Node<'_, '_>, key: &str) -> Option<String> {
     child(node, key).and_then(node_text)
 }
+// The reader consumes an HTML fragment. Never interpret a literal code sample
+// or image tag in an explicitly plain-text feed as active reader markup.
+fn literal_body(value: String) -> Option<String> {
+    if !value.contains(['&', '<', '>']) {
+        return Some(value);
+    }
+    clean_optional(
+        value
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;"),
+    )
+}
+
+fn article_body(node: Node<'_, '_>) -> Option<String> {
+    // Atom XHTML bodies are XML subtrees. node.text() only returns a
+    // leading text node (often just indentation), dropping the entire story.
+    if node.children().any(|child| child.is_element()) {
+        let start = node.first_child()?.range().start;
+        let end = node.last_child()?.range().end;
+        let fragment = node.document().input_text().get(start..end)?.trim();
+        return (fragment.len() <= MAX_STRING_BYTES && !fragment.is_empty())
+            .then(|| fragment.to_owned());
+    }
+    let value = node_text(node)?;
+    if matches!(attr(node, "type"), Some("text" | "text/plain")) {
+        literal_body(value)
+    } else {
+        Some(value)
+    }
+}
 fn node_text(node: Node<'_, '_>) -> Option<String> {
     let value = node.text()?.trim();
     (!value.is_empty() && value.len() <= MAX_STRING_BYTES).then(|| value.to_owned())
@@ -687,7 +756,7 @@ fn clean_optional(value: String) -> Option<String> {
     let value = value.trim().to_owned();
     (!value.is_empty() && value.len() <= MAX_STRING_BYTES).then_some(value)
 }
-fn plain_text(value: &str) -> String {
+fn strip_tags(value: &str) -> String {
     let mut result = String::new();
     let mut in_tag = false;
     for c in value.chars() {
@@ -702,6 +771,12 @@ fn plain_text(value: &str) -> String {
         }
     }
     result
+}
+
+// Articles without a GUID or link are keyed by their old title and author.
+// Preserve those keys across upgrades, even when the displayed text improves.
+fn identity_text(value: &str) -> String {
+    strip_tags(value)
         .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
@@ -711,6 +786,52 @@ fn plain_text(value: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
+fn entity(reference: &str) -> Option<(char, Option<char>)> {
+    let code = reference.strip_suffix(';')?;
+    if let Some(number) = code.strip_prefix('#') {
+        let value = match number.strip_prefix(['x', 'X']) {
+            Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+            None => number.parse().ok()?,
+        };
+        let ch = char::from_u32(value)?;
+        return (!ch.is_control() || ch.is_whitespace()).then_some((ch, None));
+    }
+    let &(first, second) = web_atoms::NAMED_ENTITIES.get(reference)?;
+    Some((
+        char::from_u32(first)?,
+        char::from_u32(second).filter(|&c| c != '\0'),
+    ))
+}
+
+// Decode once, after removing tags. Bound lookahead even for malformed feeds
+// with long runs of ampersands. Unknown references stay literal.
+fn decode_references(value: &str) -> String {
+    let mut output = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some((prefix, tail)) = rest.split_once('&') {
+        output.push_str(prefix);
+        if let Some(end) = tail.as_bytes().iter().take(32).position(|&b| b == b';')
+            && let Some((first, second)) = entity(&tail[..=end])
+        {
+            output.push(first);
+            output.extend(second);
+            rest = &tail[end + 1..];
+        } else {
+            output.push('&');
+            rest = tail;
+        }
+    }
+    output.push_str(rest);
+    output
+}
+
+fn plain_text(value: &str) -> String {
+    decode_references(&strip_tags(value))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn html_attr(tag: &str, key: &str) -> Option<String> {
     let lower = tag.to_ascii_lowercase();
     let at = lower.find(&format!("{key}="))? + key.len() + 1;

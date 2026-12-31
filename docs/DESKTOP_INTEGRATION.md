@@ -11,7 +11,7 @@ desktop session.
 
 ```sh
 gdbus call --session \
-  --dest io.github.feedlizard.FeedLizard.Integration \
+  --dest io.github.fagioli.FeedLizard-COSMIC.Integration \
   --object-path /io/github/feedlizard/FeedLizard/Integration \
   --method io.github.feedlizard.FeedLizard.Integration1.GetUnreadState
 ```
@@ -22,6 +22,9 @@ The method returns a single string. This example shows the decoded JSON.
 {
   "protocol_version": 1,
   "total_unread": 12,
+  "refreshing": false,
+  "supports_later": true,
+  "headlines": [],
   "folders": [
     { "id": 2, "name": "Technology", "unread": 7 },
     { "id": 5, "name": "Science", "unread": 3 }
@@ -40,7 +43,7 @@ integer. Use an ID from your own current snapshot when trying this command.
 
 ```sh
 gdbus call --session \
-  --dest io.github.feedlizard.FeedLizard.Integration \
+  --dest io.github.fagioli.FeedLizard-COSMIC.Integration \
   --object-path /io/github/feedlizard/FeedLizard/Integration \
   --method io.github.feedlizard.FeedLizard.Integration1.OpenFolder 2
 ```
@@ -49,7 +52,7 @@ gdbus call --session \
 
 | Property | Value |
 | --- | --- |
-| Bus name | `io.github.feedlizard.FeedLizard.Integration` |
+| Bus name | `io.github.fagioli.FeedLizard-COSMIC.Integration` |
 | Object path | `/io/github/feedlizard/FeedLizard/Integration` |
 | Interface | `io.github.feedlizard.FeedLizard.Integration1` |
 
@@ -59,6 +62,7 @@ gdbus call --session \
 | `UnreadChanged(string)` | Signal | Supplies a complete replacement snapshot in the same format |
 | `OpenFeedLizard()` | Method | Requests that the app present its window |
 | `OpenUnread()` | Method | Opens the Unread view |
+| `OpenReadLater()` | Method | Opens Read Later when `supports_later` is true |
 | `OpenFolder(int64)` | Method | Presents the reader and selects the specified folder |
 | `ActivateWindow(string)` | Method | Forwards a one-use desktop activation token to the reader |
 | `Refresh()` | Method | Requests a feed refresh |
@@ -108,14 +112,17 @@ types. The default `service` feature adds the reader's database and D-Bus
 service dependencies.
 
 Clients with permission to use the interface can see folder names, local
-folder IDs and unread counts. Keep these out of logs. The interface does
-not expose article content, subscription URLs, OPML, file paths, settings
-or credentials.
+folder IDs, refresh status and unread counts. With previews enabled,
+`headlines` contains up to three unread titles of at most 72 characters each.
+Treat this information as private and keep it out of logs. Fetching previews
+is separate from the counts query. Readers without these fields default to
+false flags and an empty list. The interface excludes article bodies,
+subscription URLs, OPML, file paths and credentials.
 
 ## Launcher actions
 
 The separate desktop launcher uses the application ID
-`io.github.feedlizard.FeedLizard`. Run `feedlizard --unread`,
+`io.github.fagioli.FeedLizard-COSMIC`. Run `feedlizard --unread`,
 `feedlizard --starred` or `feedlizard --add-feed` to open a particular view.
 A second invocation forwards the request to an existing instance on the
 same session bus. Relative file paths are resolved by the invoking process.

@@ -26,3 +26,11 @@ Feed requests can reach public sites and local network services. Site icons,
 thumbnail discovery and article images can cause additional requests. The
 [desktop integration](docs/DESKTOP_INTEGRATION.md) exposes unread totals,
 folder names and counts to clients with access to that session-bus service.
+If you enable previews, those clients can also see three recent unread titles.
+Desktop alerts are optional. Automatic retries and image caching make
+additional requests to publishers.
+
+Full library exports are unencrypted SQLite files. Only restore a trusted
+backup. Reading sync is a separate manual Nostr action sharing encrypted
+article identifiers, field timestamps, read status, stars and positions.
+The grouping tag, public key and timing are visible to relays.

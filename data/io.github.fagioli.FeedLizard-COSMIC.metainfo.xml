@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.fagioli.FeedLizard-COSMIC</id>
+  <name>FeedLizard</name>
+  <summary>Follow RSS, Atom and JSON feeds and read articles offline</summary>
+  <developer id="io.github.fagioli">
+    <name>FeedLizard Project</name>
+  </developer>
+  <url type="homepage">https://github.com/fagioli/FeedLizard-COSMIC</url>
+  <url type="bugtracker">https://github.com/fagioli/FeedLizard-COSMIC/issues</url>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MPL-2.0</project_license>
+  <description>
+    <p>Follow RSS, Atom, and JSON feeds in a native Linux reader built with libcosmic. Keep your subscriptions on your device and read saved articles offline.</p>
+    <p>Discover new sites, organize feeds into folders, or import subscriptions from another reader with OPML. Search your library and star articles to keep them.</p>
+    <p>Scroll through a story, turn pages, or enter a full-screen Book view. Choose a comfortable text size and follow the system theme or select light or dark mode.</p>
+    <p>Optionally back up your subscriptions with your own Nostr key.</p>
+  </description>
+  <launchable type="desktop-id">io.github.fagioli.FeedLizard-COSMIC.desktop</launchable>
+  <provides>
+    <binary>feedlizard</binary>
+    <id>com.system76.CosmicApplication</id>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Browse subscriptions and read a saved article side by side</caption>
+      <image width="1440" height="900">https://raw.githubusercontent.com/fagioli/FeedLizard-COSMIC/v1.0.0-rc.2/docs/screenshots/feedlizard-library.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Read articles with the light theme</caption>
+      <image width="1440" height="900">https://raw.githubusercontent.com/fagioli/FeedLizard-COSMIC/v1.0.0-rc.2/docs/screenshots/feedlizard-light.png</image>
+    </screenshot>
+  </screenshots>
+  <releases>
+    <release version="1.1.0-rc.1.2" date="2026-12-26" type="development">
+      <description>
+        <p>Try animated page turns in Book View, faster searches across large libraries and improved COSMIC app discovery. This release candidate adds upgrade checks for libraries from 1.0.0.</p>
+      </description>
+    </release>
+    <release version="1.1.0-beta.4" date="2026-12-22" type="development">
+      <description>
+        <p>Drag the edge of a page in Pages or Book View. Pull the page back before releasing to keep your place, or use the arrow keys to turn pages.</p>
+        <p>Choose Lightweight, Realistic or Instant page turns in Reading preferences. FeedLizard switches to instant turns when the desktop reports reduced motion.</p>
+        <p>This beta keeps the library format used by 1.1 Beta 2 and Beta 3.</p>
+      </description>
+    </release>
+    <release version="1.1.0-beta.3" date="2026-12-21" type="development">
+      <description>
+        <p>Press G to preview pages or type a page number. A marker shows where you started. Undo a jump to return to the same passage after resizing the window.</p>
+        <p>A checkmark shows when you reach the end of an article. Open the next story when you are ready.</p>
+        <p>FeedLizard now exits cleanly if the display is unavailable at startup. This release uses the same library format as 1.1 Beta 2.</p>
+      </description>
+    </release>
+    <release version="1.1.0-beta.2" date="2026-12-19" type="development">
+      <description>
+        <p>Start with Morning Edition, search inside articles, jump to a heading and save photos. FeedLizard remembers your last reading session.</p>
+        <p>Find feeds with an optional Firefox extension and review each address before subscribing. The COSMIC panel applet can now open Read Later.</p>
+        <p>Back up your library before upgrading. FeedLizard 1.0 and 1.1 Beta 1 cannot open a library upgraded by this beta.</p>
+      </description>
+    </release>
+    <release version="1.1.0-beta.1" date="2026-12-18" type="development">
+      <description>
+        <p>Browse articles in Magazine view, save searches as smart folders and see today’s stories in one place.</p>
+        <p>Save stories for later and pick up where you left off with Continue Reading. Reading positions follow the text when you resize the window.</p>
+        <p>Back up your library before opening it in this beta. FeedLizard 1.0 cannot open an upgraded library.</p>
+      </description>
+    </release>
+    <release version="1.0.0" date="2026-12-17" type="stable">
+      <description>
+        <p>Browse 324 feeds across 21 topics, save articles for offline reading and pick up where you left off in Scroll or Pages.</p>
+        <p>Import and export OPML subscriptions or back them up with Nostr. The optional COSMIC panel applet shows your unread count and opens folders.</p>
+        <p>Back up your library folder before upgrading from a beta. Version 1.0 uses the same library format as RC1 and RC2.</p>
+      </description>
+    </release>
+  </releases>
+</component>

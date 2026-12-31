@@ -51,9 +51,12 @@ jobs:
           grep -Fx "Icon=$id" "$entry"
           test -s "$svg"
           test -s "$png"
+          metadata="$PREFIX/share/metainfo/$id.metainfo.xml"
+          cmp "data/$id.metainfo.xml" "$metadata"
           test -x "$PREFIX/bin/feedlizard-applet"
           scripts/install-applet.sh --uninstall
           test ! -e "$entry"
+          test ! -e "$metadata"
           test ! -e "$svg"
           test ! -e "$png"
           test ! -e "$PREFIX/bin/feedlizard-applet"

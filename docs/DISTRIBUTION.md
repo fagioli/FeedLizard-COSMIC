@@ -14,6 +14,8 @@ are `vVERSION`, and release filenames derive from that tag. The
 Pushes to main and pull requests run formatting, tests, Clippy, release builds
 and dependency checks. Relevant changes to main also trigger Flatpak validation.
 Beta, RC, and stable 1.x tags must match the workspace version.
+A replacement RC build adds a numeric suffix, for example `1.1.0-rc.1.2`
+for RC1 build 2. This preserves the original tag and Debian upgrade order.
 Only beta and RC builds are marked as GitHub prereleases. Each release contains
 architecture-specific bundles and checksums generated from those bundles.
 Add installation or upgrade instructions in `docs/releases/VERSION.md`
@@ -21,11 +23,40 @@ before tagging. If the file is missing or empty, GitHub generates the notes.
 
 ## Application identity and channel
 
-All releases use application ID `io.github.feedlizard.FeedLizard` and Flatpak
-branch `release`. Prerelease status lives in the SemVer/AppStream/GitHub release
-metadata rather than a second application ID or sandbox. The same ID and branch
-continue at 1.0, so Flatpak updates preserve the SQLite database, settings,
-cache, and Secret Service association. There is no FeedLizard self-updater.
+The [1.0.0 downloads](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.0.0)
+use `io.github.feedlizard.FeedLizard` and Freedesktop 25.08. Builds from this
+branch use `io.github.fagioli.FeedLizard-COSMIC` and Freedesktop 26.08.
+Both use the GitHub Flatpak branch `release`. FeedLizard has no self-updater.
+Use a matching reader and panel applet. Native builds keep their existing
+library path and Secret Service lookup.
+
+### Moving a library from the 1.0 Flatpak
+
+Flatpak treats the new ID as a separate application. If you are starting
+fresh, skip this section. To keep an existing library, quit both copies,
+[back up the original folder](#repository-retention-and-rollback), then copy
+the data before opening the new build. These commands refuse to replace an
+existing destination. Run them on the host with both apps closed.
+
+```sh
+(
+  set -eu
+  umask 077
+  old="$HOME/.var/app/io.github.feedlizard.FeedLizard/data/feedlizard"
+  new="$HOME/.var/app/io.github.fagioli.FeedLizard-COSMIC/data/feedlizard"
+  test -f "$old/library.sqlite3"
+  mkdir -p "$(dirname "$new")"
+  mkdir "$new"
+  cp -a "$old/." "$new/"
+)
+```
+
+Check your folders, starred stories and reading position before removing the old
+installation. The two copies are independent. Preferences and image caches
+start fresh. If you use Nostr, make sure you have your private key stored
+securely before switching. The new sandbox may require you to enter it again.
+The library copy does not move private keys. Never share the database or keys
+in a support request.
 
 ## COSMIC in a virtual machine
 
@@ -59,11 +90,11 @@ Install a downloaded bundle for your architecture.
 flatpak install --user ./FeedLizard-VERSION-ARCH.flatpak
 ```
 
-Flatpak can fetch the Freedesktop 25.08 runtime if it is missing. Verify the
+Flatpak can fetch the required Freedesktop runtime if it is missing. Verify the
 download first with `sha256sum --ignore-missing -c SHA256SUMS` in the directory
 containing the downloaded assets and checksum file.
 
-The sandbox allows networking, Wayland and an X11 fallback. The application
+The 1.1 Flatpak allows networking and Wayland, with X11 fallback and shared IPC for X11 compatibility. The application
 ID grants the session bus name used for single-instance actions. File forwarding
 uses the document portal. The app requires a working desktop portal backend for
 file dialogs.
@@ -79,8 +110,8 @@ Run these commands from the checkout root with Flatpak Builder and a user
 Flathub remote installed.
 
 ```sh
-flatpak install --user flathub org.freedesktop.Platform//25.08 org.freedesktop.Sdk//25.08 org.freedesktop.Sdk.Extension.rust-stable//25.08
-flatpak-builder --user --force-clean --repo=flatpak/repo --default-branch=release flatpak/build flatpak/io.github.feedlizard.FeedLizard.yml
+flatpak install --user flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08 org.freedesktop.Sdk.Extension.rust-stable//26.08
+flatpak-builder --user --force-clean --repo=flatpak/repo --default-branch=release flatpak/build flatpak/io.github.fagioli.FeedLizard-COSMIC.yml
 ```
 
 Flatpak Builder downloads the sources in `flatpak/cargo-sources.json` before
@@ -99,7 +130,7 @@ rm "$generator"
 ## Native Debian-format package
 
 Debian 13 (Trixie) and Ubuntu 26.04 use the same `feedlizard` package per
-architecture (amd64 or arm64). Starting with **Beta 3**, a single package
+architecture (amd64 or arm64). Starting with **1.0 Beta 3**, a single package
 installs both the reader and the optional COSMIC panel applet.
 
 To build that file, install Rust 1.93 or later, `build-essential`, `git`,
@@ -147,6 +178,10 @@ xvfb-run -a dbus-run-session -- scripts/test-flatpak-desktop.sh ./FeedLizard-VER
 
 Both tests open OPML, forward Atom to the running window, exercise launcher
 actions, read and star an article, then quit and reopen to verify persistence.
+They also import a synthetic library from 1.0.0 into a separate test database
+and launch the packaged reader twice. Both launches must preserve folders,
+feeds, stars, reading positions and search results. The test checks database
+integrity and confirms that one usable pre-upgrade backup remains.
 
 ## Updateable repository
 
@@ -157,7 +192,7 @@ runtime repository, and base64 production public key. Users then install with:
 
 ```sh
 flatpak install --user FeedLizard.flatpakref
-flatpak update io.github.feedlizard.FeedLizard
+flatpak update io.github.fagioli.FeedLizard-COSMIC
 ```
 
 A local disposable-key repository is used for architecture and update tests.
@@ -205,19 +240,49 @@ when you upgrade. Each format has its own library.
 
 | Installation | Library folder |
 | --- | --- |
-| Flatpak | `~/.var/app/io.github.feedlizard.FeedLizard/data/feedlizard/` |
+| Flatpak 1.1 betas and RC1 | `~/.var/app/io.github.fagioli.FeedLizard-COSMIC/data/feedlizard/` |
+| Flatpak 1.0.0 | `~/.var/app/io.github.feedlizard.FeedLizard/data/feedlizard/` |
 | Native package or source build | `~/.local/share/feedlizard/` or `$XDG_DATA_HOME/feedlizard/` if set |
 
 If you set `FEEDLIZARD_DB_PATH`, back up that file and any accompanying
 `-wal` and `-shm` files instead.
 
-FeedLizard 1.0, RC1 and RC2 use schema 5. Upgrading from either release candidate keeps that format.
-Opening a beta library upgrades it to schema 5 on first launch.
-It adds local reading positions and an index for unread counts. Beta 4 opens
-schema 4 and cannot read schema 5. To downgrade, quit FeedLizard, set the
+**FeedLizard 1.1 RC1 and Betas 2 through 4 use schema 11.** No database migration
+is needed between these builds. This version of the schema records up to 500 recent
+articles and the last reading session in the local library. Before changing
+an existing database, FeedLizard uses the SQLite backup API and checks
+the integrity and version of the copy. The sibling file is named
+`<library>.pre-v<old version>-<unique suffix>.sqlite3`. Failure to create
+or verify the copy stops the upgrade. The copy is unencrypted and remains
+until you remove it. Clearing History does not erase prior backups.
+
+To go back, quit FeedLizard, set aside the newer database and its WAL and
+SHM files, and copy the verified backup for the older version into place
+under the original database name. Launch the corresponding older build.
+
+Schema 10 keeps formatted feed
+descriptions separate from list previews. The first refresh after upgrading
+requests a new copy of feeds with previously flattened descriptions.
+Only entries still in those feeds can be repaired from the feed itself.
+
+Schema 9 added favorite, notification
+and archived feed flags, reading-state timestamps, offline retry state and
+portable backup settings. Keep the entire pre-upgrade library if you may
+return to Beta 1 or earlier.
+
+**FeedLizard 1.1 Beta 1 upgrades the library to schema 8.** It adds a
+sequence number for saved positions so Continue Reading can sort by recent
+activity. It also adds a device-local Read Later queue with offline text
+and a date index for Today. Schema 8 stores smart folder rules locally.
+Upgrades preserve existing positions, but older versions did not record
+their order. Those entries appear after new reading activity.
+
+FeedLizard 1.0.0 and its release candidates use schema 5. Version 1.0 Beta 4 uses schema 4.
+These versions cannot open schema 8. To downgrade, quit FeedLizard, set the
 upgraded library aside, and restore the original backup before starting the
 older version. That backup only includes changes made before the upgrade.
-OPML and Nostr backups omit articles, reading history and stars.
+OPML and Nostr backups omit articles, reading history, stars, Read Later
+and smart folders.
 
 Flatpak/OSTree provides normal deployment rollback (`flatpak update --commit=…`
 when the commit is still present). FeedLizard does not add a rollback system and

@@ -19,28 +19,72 @@ pub enum OwnedScope {
     Library,
     Unread,
     Starred,
+    Continue,
+    History,
+    Today,
+    Morning,
+    Later,
+    Filtered(Box<feedlizard_storage::SmartFolder>),
     Feed(String),
     Folder(i64),
 }
 
+fn day_window(now: &jiff::ZonedDateTime) -> Result<ArticleScope<'static>, jiff::Error> {
+    Ok(ArticleScope::Today {
+        start: now.start_of_day()?.timestamp().as_second(),
+        end: now.tomorrow()?.start_of_day()?.timestamp().as_second(),
+    })
+}
+
 impl OwnedScope {
-    fn borrowed(&self) -> ArticleScope<'_> {
-        match self {
+    pub fn tracks_day(&self) -> bool {
+        matches!(self, Self::Today | Self::Morning)
+            || matches!(self,Self::Filtered(s) if s.filter.days>0)
+    }
+
+    fn borrowed(&self) -> Result<ArticleScope<'_>, String> {
+        Ok(match self {
             Self::Library => ArticleScope::Library,
             Self::Unread => ArticleScope::Unread,
             Self::Starred => ArticleScope::Starred,
+            Self::Continue => ArticleScope::Continue,
+            Self::History => ArticleScope::History,
             Self::Feed(id) => ArticleScope::Feed(id),
+            Self::Morning => {
+                let ArticleScope::Today { start, end } =
+                    day_window(&jiff::ZonedDateTime::now()).map_err(|e| e.to_string())?
+                else {
+                    unreachable!()
+                };
+                ArticleScope::Morning { start, end }
+            }
+            Self::Today => day_window(&jiff::ZonedDateTime::now()).map_err(|e| e.to_string())?,
+            Self::Later => ArticleScope::Later,
+            Self::Filtered(s) => ArticleScope::Filtered(&s.filter),
             Self::Folder(id) => ArticleScope::Folder(*id),
-        }
+        })
     }
 }
 
 #[derive(Debug)]
 pub enum Command {
+    Undo(i64),
+    Archive(String),
+    Favorite(String, bool, bool),
+    Snapshot(PathBuf, String),
+    RetryOffline(i64),
+    DownloadFailed(i64),
     LoadNavigation,
-    LoadArticles(OwnedScope),
-    LoadMore(OwnedScope, PageCursor),
-    Search(String),
+    LoadArticles {
+        scope: OwnedScope,
+        query: String,
+        serial: u64,
+        after: Option<PageCursor>,
+    },
+    Visit(String, String),
+    Session(String),
+    RestoreSession,
+    ClearHistory,
     OpenArticle(String),
     SavePosition {
         id: String,
@@ -48,8 +92,19 @@ pub enum Command {
         position: ReadingPosition,
     },
     RefreshArticleState(String),
+    Opened(String),
     ToggleRead(String),
     ToggleStar(String),
+    SetLater {
+        id: String,
+        save: bool,
+    },
+    StoreOffline {
+        background: bool,
+        id: String,
+        generation: i64,
+        document: feedlizard_reader::Document,
+    },
     SetRead {
         id: String,
         read: bool,
@@ -68,6 +123,8 @@ pub enum Command {
     ImportOpml(PathBuf),
     ExportOpml(PathBuf),
     CreateFolder(String),
+    SaveSmart(Box<feedlizard_storage::SmartFolder>),
+    DeleteSmart(i64),
     RenameFolder {
         id: i64,
         name: String,
@@ -86,28 +143,42 @@ pub enum Command {
 
 #[derive(Debug)]
 pub enum Event {
+    SmartSaved(Box<feedlizard_storage::SmartFolder>),
+    Retry(Vec<(i64, String, String)>),
+    UndoAvailable(i64, bool),
     Navigation {
+        smart: Vec<feedlizard_storage::SmartFolder>,
         feeds: Vec<FeedRecord>,
         folders: Vec<FolderRecord>,
         unread_by_feed: Vec<(String, i64)>,
         stats: LibraryStats,
     },
+    Session(Option<String>),
+    ClearedHistory,
     Articles {
+        serial: u64,
         scope: OwnedScope,
         items: Vec<ArticleListItem>,
         next: Option<PageCursor>,
         append: bool,
     },
-    SearchResults {
-        query: String,
-        items: Vec<ArticleListItem>,
-    },
+    PageFailed(OwnedScope, u64, String),
     Article {
         article: Box<FullArticle>,
         feed: Option<ReadingPosition>,
         full: Option<ReadingPosition>,
+        cached: Option<feedlizard_reader::Document>,
     },
-    PositionSaved,
+    Done,
+    LaterChanged {
+        id: String,
+        generation: Option<i64>,
+        url: Option<String>,
+    },
+    OfflineReady {
+        id: String,
+        document: feedlizard_reader::Document,
+    },
     ArticleState(Box<FullArticle>),
     ReadChanged {
         id: String,
@@ -218,9 +289,8 @@ fn run(
             && matches!(
                 command,
                 Command::LoadNavigation
-                    | Command::LoadArticles(_)
-                    | Command::LoadMore(..)
-                    | Command::Search(_)
+                    | Command::LoadArticles { .. }
+                    | Command::RestoreSession
                     | Command::OpenArticle(_)
                     | Command::RefreshArticleState(_)
             )
@@ -252,10 +322,26 @@ fn run(
                 }
             }
         }
+        let removal = matches!(command, Command::SetLater { save: false, .. });
+        let undo = if removal
+            || matches!(
+                command,
+                Command::ToggleRead(_)
+                    | Command::MarkAllRead(_)
+                    | Command::SetRead { read: true, .. }
+            ) {
+            library.begin_undo().ok()
+        } else {
+            None
+        };
         let result = handle(&mut library, command);
+        let undo = undo.filter(|seq| library.finish_undo(*seq).unwrap_or(false));
         match result {
             Ok(event) => {
                 let _ = events.send(event);
+                if let Some(seq) = undo {
+                    let _ = events.send(Event::UndoAvailable(seq, removal));
+                }
             }
             Err(error) => {
                 let _ = events.send(Event::Error(error));
@@ -266,7 +352,48 @@ fn run(
 
 fn handle(library: &mut Library, command: Command) -> Result<Event, String> {
     match command {
+        Command::Undo(seq) => {
+            library.undo(seq, unix_now()).map_err(|e| e.to_string())?;
+            Ok(Event::MutationComplete)
+        }
+        Command::Favorite(id, on, notify) => {
+            library
+                .favorite(&id, on, notify)
+                .map_err(|e| e.to_string())?;
+            Ok(Event::MutationComplete)
+        }
+        Command::Snapshot(path, prefs) => {
+            library.snapshot(&path, &prefs).map_err(|e| e.to_string())?;
+            Ok(Event::Notice("Library backup saved".into()))
+        }
+        Command::DownloadFailed(generation) => library
+            .failed_download(generation, unix_now())
+            .map(|_| Event::Done)
+            .map_err(|e| e.to_string()),
+        Command::RetryOffline(after) => library
+            .offline_queue(after, unix_now())
+            .map(Event::Retry)
+            .map_err(|e| e.to_string()),
+        Command::Archive(id) => {
+            library
+                .unsubscribe_preserving_saved(&id)
+                .map_err(|e| e.to_string())?;
+            Ok(Event::FeedRemoved)
+        }
+        Command::SaveSmart(mut folder) => {
+            folder.id = Some(
+                library
+                    .save_smart_folder(&folder)
+                    .map_err(|e| e.to_string())?,
+            );
+            Ok(Event::SmartSaved(folder))
+        }
+        Command::DeleteSmart(id) => {
+            library.delete_smart_folder(id).map_err(|e| e.to_string())?;
+            Ok(Event::Notice("Smart folder deleted".into()))
+        }
         Command::LoadNavigation => Ok(Event::Navigation {
+            smart: library.smart_folders().map_err(|e| e.to_string())?,
             feeds: library.list_feeds().map_err(|error| error.to_string())?,
             folders: library.list_folders().map_err(|error| error.to_string())?,
             unread_by_feed: library
@@ -274,40 +401,109 @@ fn handle(library: &mut Library, command: Command) -> Result<Event, String> {
                 .map_err(|error| error.to_string())?,
             stats: library.stats().map_err(|error| error.to_string())?,
         }),
-        Command::LoadArticles(scope) => {
-            let page = library
-                .article_page(scope.borrowed(), 100, None)
-                .map_err(|error| error.to_string())?;
-            Ok(Event::Articles {
-                scope,
-                items: page.items,
-                next: page.next,
-                append: false,
-            })
+        Command::Visit(id, state) => {
+            library
+                .record_visit(&id, &state)
+                .map_err(|e| e.to_string())?;
+            Ok(Event::Done)
         }
-        Command::LoadMore(scope, cursor) => {
-            let page = library
-                .article_page(scope.borrowed(), 100, Some(&cursor))
-                .map_err(|error| error.to_string())?;
-            Ok(Event::Articles {
-                scope,
-                items: page.items,
-                next: page.next,
-                append: true,
-            })
+        Command::Session(state) => {
+            library
+                .set_setting("session", &state)
+                .map_err(|e| e.to_string())?;
+            Ok(Event::Done)
         }
-        Command::Search(query) => {
-            let items = library
-                .search(&query, 100)
-                .map_err(|error| error.to_string())?;
-            Ok(Event::SearchResults { query, items })
+        Command::RestoreSession => {
+            let saved = library.setting("session").map_err(|e| e.to_string())?;
+            let state = saved.and_then(|raw| {
+                let mut json = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
+                if let Some(id) = json["article"].as_str()
+                    && library.full_article(id).is_err()
+                {
+                    json["article"] = serde_json::Value::Null;
+                }
+                Some(json.to_string())
+            });
+            Ok(Event::Session(state))
+        }
+        Command::ClearHistory => {
+            library.clear_history().map_err(|e| e.to_string())?;
+            Ok(Event::ClearedHistory)
+        }
+        Command::LoadArticles {
+            scope,
+            query,
+            serial,
+            after,
+        } => {
+            let result = if query.is_empty() {
+                scope.borrowed().and_then(|view| {
+                    library
+                        .article_page(view, 100, after.as_ref())
+                        .map_err(|e| e.to_string())
+                })
+            } else {
+                library
+                    .search_page(&query, 100, after.as_ref())
+                    .map_err(|e| e.to_string())
+            };
+            match result {
+                Ok(page) => Ok(Event::Articles {
+                    scope,
+                    serial,
+                    items: page.items,
+                    next: page.next,
+                    append: after.is_some(),
+                }),
+                Err(error) => Ok(Event::PageFailed(scope, serial, error)),
+            }
         }
         Command::RefreshArticleState(id) => library
             .full_article(&id)
             .map(Box::new)
             .map(Event::ArticleState)
             .map_err(|error| error.to_string()),
+        Command::SetLater { id, save } => {
+            let generation = library
+                .set_read_later(&id, save)
+                .map_err(|e| e.to_string())?;
+            if save && generation.is_none() {
+                return Ok(Event::Done);
+            }
+            let url = if save {
+                library.full_article(&id).map_err(|e| e.to_string())?.url
+            } else {
+                None
+            };
+            Ok(Event::LaterChanged {
+                id,
+                generation,
+                url,
+            })
+        }
+        Command::StoreOffline {
+            background,
+            id,
+            generation,
+            document,
+        } => {
+            let bytes = serde_json::to_vec(&document).map_err(|e| e.to_string())?;
+            let saved = if background {
+                library.store_download_if_missing(&id, generation, &bytes)
+            } else {
+                library.store_offline(&id, generation, &bytes)
+            };
+            if saved.map_err(|e| e.to_string())? {
+                Ok(Event::OfflineReady { id, document })
+            } else {
+                Ok(Event::Done)
+            }
+        }
         Command::OpenArticle(id) => Ok(Event::Article {
+            cached: library
+                .offline_document(&id)
+                .map_err(|e| e.to_string())?
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok()),
             article: Box::new(library.full_article(&id).map_err(|e| e.to_string())?),
             feed: library
                 .reading_position(&id, false)
@@ -324,8 +520,9 @@ fn handle(library: &mut Library, command: Command) -> Result<Event, String> {
             library
                 .save_reading_position(&id, full_text, position)
                 .map_err(|e| e.to_string())?;
-            Ok(Event::PositionSaved)
+            Ok(Event::Done)
         }
+        Command::Opened(id) => handle(library, Command::SetRead { id, read: true }),
         Command::ToggleRead(id) => {
             let read = library
                 .toggle_article_read(&id, unix_now())
@@ -362,7 +559,7 @@ fn handle(library: &mut Library, command: Command) -> Result<Event, String> {
         }
         Command::MarkAllRead(scope) => {
             library
-                .mark_all_read(scope.borrowed(), unix_now())
+                .mark_all_read(scope.borrowed()?, unix_now())
                 .map_err(|error| error.to_string())?;
             Ok(Event::MutationComplete)
         }
@@ -472,6 +669,82 @@ fn unix_now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn today_tracks_local_midnight_through_both_clock_changes() {
+        for (date, hours) in [
+            ("2026-03-08T12:00[America/New_York]", 23),
+            ("2026-11-01T12:00[America/New_York]", 25),
+        ] {
+            let day = date.parse().unwrap();
+            let ArticleScope::Today { start, end } = day_window(&day).unwrap() else {
+                panic!()
+            };
+            assert_eq!(end - start, hours * 3600);
+            assert!(start <= day.timestamp().as_second() && end > day.timestamp().as_second());
+        }
+    }
+
+    #[test]
+    fn saved_full_text_survives_reopening_and_bad_cache_falls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("saved.db");
+        let mut db = Library::open(&path).unwrap();
+        db.ingest_document(
+            "https://example.org/feed",
+            include_str!("../../../fixtures/compatibility/json-feed.json"),
+            1,
+        )
+        .unwrap();
+        let id = db
+            .article_page(ArticleScope::Library, 1, None)
+            .unwrap()
+            .items
+            .remove(0)
+            .stable_id;
+        let generation = db.set_read_later(&id, true).unwrap().unwrap();
+        let doc = feedlizard_reader::parse_feed_html(
+            "<h2>A chapter</h2><p>Full <a href='https://example.org/'>story</a></p>",
+            None,
+        )
+        .unwrap();
+        handle(
+            &mut db,
+            Command::StoreOffline {
+                background: false,
+                id: id.clone(),
+                generation,
+                document: doc.clone(),
+            },
+        )
+        .unwrap();
+        // A background save can finish after the user has already read
+        // and cached a newer manual extraction for this same bookmark.
+        let late = feedlizard_reader::parse_feed_html("<p>Earlier copy</p>", None).unwrap();
+        handle(
+            &mut db,
+            Command::StoreOffline {
+                background: true,
+                id: id.clone(),
+                generation,
+                document: late,
+            },
+        )
+        .unwrap();
+        drop(db);
+        let mut db = Library::open(&path).unwrap();
+        let Event::Article { cached, .. } =
+            handle(&mut db, Command::OpenArticle(id.clone())).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(cached, Some(doc));
+        db.store_offline(&id, generation, b"bad cache").unwrap();
+        assert!(matches!(
+            handle(&mut db, Command::OpenArticle(id)).unwrap(),
+            Event::Article { cached: None, .. }
+        ));
+    }
 
     #[test]
     fn invalid_imports_are_reported_instead_of_silently_skipped() {
