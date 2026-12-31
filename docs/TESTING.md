@@ -1,12 +1,12 @@
-# A five-minute test for FeedLizard 1.1 RC1
+# A five-minute test for FeedLizard 1.1.0
 
 Can you get from a fresh install to reading a story, close the app and pick
 up where you stopped? A short report helps us see which Linux desktops and
 machines people actually use.
 
-[Back up your library](DISTRIBUTION.md#repository-retention-and-rollback) before testing. The RC1 Flatpak shares its library with earlier 1.1 betas and keeps it separate from 1.0. The Debian package upgrades the existing library. You need the pre-upgrade backup to return to 1.0 or Beta 1.
+[Back up your library](DISTRIBUTION.md#repository-retention-and-rollback) before testing. The 1.1.0 Flatpak shares its library with earlier 1.1 betas and release candidates and keeps it separate from 1.0. The Debian package upgrades the existing library. You need the pre-upgrade backup to return to 1.0 or Beta 1.
 
-1. Download **one** package from [FeedLizard 1.1 RC1](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-rc.1.2).
+1. Download **one** package from [FeedLizard 1.1.0](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0).
    Pick the Flatpak for most desktops or the Debian package for Debian 13
    and Ubuntu 26.04. The Debian package includes the COSMIC applet.
 2. Press **Ctrl+D**, open **Linux & Open Source** and choose a public feed.
@@ -23,11 +23,10 @@ machines people actually use.
 ## Check COSMIC on a real desktop
 
 - Add the applet while the reader is closed. Open FeedLizard from the panel. Check that the icon stays visible and that an unread count appears when new articles arrive. Try the button with your screen reader if you use one.
-- On the published RC1, set the display scale before opening Book View. If the controls disappear, press **F11** twice.
-- When testing a build with the scaling fix, keep Book View open and switch from 100% to 125%, then 150% and back to 100%. Check that both toolbars stay visible and the original passage returns. Repeat with **Find** open, then turn a page and restart the reader to check your place.
+- Keep Book View open and switch from 100% to 125%, then 150% and back to 100%. Check that both toolbars stay visible and the original passage returns. Repeat with **Find** open, then turn a page and restart the reader to check your place.
 - At fractional scale, start a swipe at the edge of the paper, just inside the page.
 
-## Try the page turn in RC1
+## Try the page turn
 
 - In **Pages**, drag the right edge toward the center and back before releasing. The page number and your place should stay the same. Repeat the drag and release near the center to advance.
 - In **Book View**, turn forward and quickly turn back with the arrow keys. Check that the text and page number agree. Try it with a single page and a two-page spread.
@@ -58,7 +57,7 @@ Please tell us which machine you used, especially if it’s a System76 computer.
 
 ## Tell us what happened
 
-[Share a test result on GitHub](https://github.com/fagioli/FeedLizard-COSMIC/issues/new?title=FeedLizard+1.1+RC1+on+Linux&body=Distribution+and+version+%E2%80%94+%0ADesktop+and+display+server+%E2%80%94+%0AProcessor+and+package+%E2%80%94+%0AWhat+I+tried+%E2%80%94+%0AWhat+worked+%E2%80%94+%0AWhat+I+would+change+%E2%80%94+%0A%0APlease+omit+private+URLs%2C+screenshots+of+personal+feeds+and+keys.) or
+[Share a test result on GitHub](https://github.com/fagioli/FeedLizard-COSMIC/issues/new?title=FeedLizard+1.1.0+on+Linux&body=Distribution+and+version+%E2%80%94+%0ADesktop+and+display+server+%E2%80%94+%0AProcessor+and+package+%E2%80%94+%0AWhat+I+tried+%E2%80%94+%0AWhat+worked+%E2%80%94+%0AWhat+I+would+change+%E2%80%94+%0A%0APlease+omit+private+URLs%2C+screenshots+of+personal+feeds+and+keys.) or
 [report a reproducible bug](https://github.com/fagioli/FeedLizard-COSMIC/issues/new?template=bug.yml).
 A successful test is helpful too. Include the distribution, desktop, processor
 and package you tried. If you only had time for one step, tell us which one.

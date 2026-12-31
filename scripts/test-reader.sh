@@ -119,4 +119,7 @@ fi
 expect_sql "SELECT is_read || is_starred $story" 11
 expect_sql 'PRAGMA integrity_check' ok
 stop
+# Check the installed reader after the cold and warm file-opening tests.
+expected_version=$(cd "$scripts/.." && GITHUB_REF_NAME= scripts/release-version.sh)
+timeout 30 "${launcher[@]}" --version | grep -Fx "FeedLizard $expected_version"
 echo "Passed on $(uname -m): OPML and Atom import, desktop actions, read/star, quit and relaunch."

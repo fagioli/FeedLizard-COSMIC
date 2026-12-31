@@ -20,4 +20,11 @@
     <id>com.system76.CosmicApplet</id>
   </provides>
   <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.1.0" date="2026-12-31" type="stable">
+      <description>
+        <p>Open Read Later from the COSMIC panel. The applet also handles accessibility requests while the reader is closed.</p>
+      </description>
+    </release>
+  </releases>
 </component>

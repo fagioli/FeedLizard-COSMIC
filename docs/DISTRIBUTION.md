@@ -14,6 +14,7 @@ are `vVERSION`, and release filenames derive from that tag. The
 Pushes to main and pull requests run formatting, tests, Clippy, release builds
 and dependency checks. Relevant changes to main also trigger Flatpak validation.
 Beta, RC, and stable 1.x tags must match the workspace version.
+The release workflow checks dependency policy again before publishing.
 A replacement RC build adds a numeric suffix, for example `1.1.0-rc.1.2`
 for RC1 build 2. This preserves the original tag and Debian upgrade order.
 Only beta and RC builds are marked as GitHub prereleases. Each release contains
@@ -240,14 +241,14 @@ when you upgrade. Each format has its own library.
 
 | Installation | Library folder |
 | --- | --- |
-| Flatpak 1.1 betas and RC1 | `~/.var/app/io.github.fagioli.FeedLizard-COSMIC/data/feedlizard/` |
+| Flatpak 1.1 (including betas and release candidates) | `~/.var/app/io.github.fagioli.FeedLizard-COSMIC/data/feedlizard/` |
 | Flatpak 1.0.0 | `~/.var/app/io.github.feedlizard.FeedLizard/data/feedlizard/` |
 | Native package or source build | `~/.local/share/feedlizard/` or `$XDG_DATA_HOME/feedlizard/` if set |
 
 If you set `FEEDLIZARD_DB_PATH`, back up that file and any accompanying
 `-wal` and `-shm` files instead.
 
-**FeedLizard 1.1 RC1 and Betas 2 through 4 use schema 11.** No database migration
+**FeedLizard 1.1.0, its release candidates and 1.1 Betas 2 through 4 use schema 11.** No database migration
 is needed between these builds. This version of the schema records up to 500 recent
 articles and the last reading session in the local library. Before changing
 an existing database, FeedLizard uses the SQLite backup API and checks

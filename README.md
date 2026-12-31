@@ -14,14 +14,13 @@ and no telemetry.
 
 ## Install FeedLizard
 
-[Download 1.0.0 stable](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.0.0)
-or [try 1.1 RC1 (build 2)](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-rc.1.2).
+[Download FeedLizard 1.1.0 stable](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0)
 
-**Before trying RC1**, quit the reader and [back up your library](docs/DISTRIBUTION.md#repository-retention-and-rollback).
-The Debian package uses your existing native library. The 1.1 Flatpaks
-share a library separate from 1.0. RC1 keeps the database format from Betas 2–4. Keep your original backup
-to return to 1.0 or Beta 1. [Copy your 1.0 library](docs/DISTRIBUTION.md#moving-a-library-from-the-10-flatpak)
-before the first launch if you want to keep your history.
+**Before upgrading**, quit FeedLizard and [back up your library](docs/DISTRIBUTION.md#repository-retention-and-rollback).
+The Debian package upgrades your existing native library. If you use the 1.0 Flatpak,
+[copy your library](docs/DISTRIBUTION.md#moving-a-library-from-the-10-flatpak) before
+opening 1.1 for the first time. The 1.1 Flatpak shares its library with the 1.1
+betas and release candidates. Keep your original backup to return to 1.0 or 1.1 Beta 1.
 
 Choose one package for your computer. For most desktops, start with the Flatpak.
 
@@ -93,7 +92,9 @@ window to use a single pane. Switch between **Scroll** and **Pages**, or open
 the space available. Change the text size from 80% to 160% and choose the system,
 light or dark appearance in **Preferences**.
 
-### New in 1.1 RC1
+### COSMIC and large libraries
+
+Book View adjusts to live display scaling changes on COSMIC, keeping the page controls visible.
 
 The panel applet now handles accessibility requests without crashing when COSMIC inspects its button.
 
@@ -101,10 +102,7 @@ Searches that match thousands of articles now fetch extra details only for
 the requested page. The reader and panel applet carry separate Made for COSMIC
 identifiers. Package tests check upgrades and rollback backups from 1.0.0.
 
-We especially welcome [test reports](docs/TESTING.md) from System76 owners,
-touchscreen users and anyone reading on battery.
-
-### New in 1.1 Beta 4
+### Turn a page
 
 In **Pages** and **Book View**, drag either outer page edge with a finger
 or mouse. Pull back before letting go to stay on the same page. Under
@@ -112,7 +110,7 @@ or mouse. Pull back before letting go to stay on the same page. Under
 (the default), **Realistic** for a deeper curl, or **Instant**. When the
 desktop reports reduced motion, turns are instant and your choice is saved.
 
-### New in 1.1 Beta 3
+### Preview a page or jump to a passage
 
 In **Pages** or **Book View**, click the page number or press **G** to skim
 a long article. Drag the slider, use the arrow keys, or type a page number.
@@ -129,11 +127,11 @@ within ten seconds to go back, before turning another page.
 A **Finished reading** check marks the end of the article. If another story
 is available, choose it or press **J** when you’re ready to open it.
 
-### New in 1.1 Beta 2
+### Reading tools and library upgrades
 
-RC1 and Betas 2 through 4 use **schema 11**. Before upgrading an older
+Version 1.1.0, its release candidates and 1.1 Betas 2–4 use **schema 11**. Before upgrading an older
 library, FeedLizard saves a verified, unencrypted SQLite copy beside it.
-Keep that file private and make a separate backup before testing. FeedLizard 1.0
+Keep that file private and make a separate backup before upgrading. FeedLizard 1.0
 and 1.1 Beta 1 cannot open the upgraded database. Beta 1 used schema 8.
 
 - **Connect Firefox…** on the welcome screen or under **Preferences →
@@ -242,7 +240,7 @@ In 1.1, saving to **Read Later** keeps the feed entry and
 attempts to fetch the publisher’s page for offline reading. **Full text offline**
 means the extracted article is on this device. **Saved from feed** means only
 the feed entry is available. Choose **Full article** when online to try again.
-In Beta 2, missing text downloads retry while FeedLizard
+FeedLizard retries missing text downloads while it
 is open, including when the desktop reports that connectivity returned.
 Failed downloads back off up to a day. You can turn retries off and enable
 caching for up to eight images per new download in Library preferences.
@@ -257,28 +255,28 @@ neighboring article directly.
 | Keys | Action |
 | --- | --- |
 | V | Switch between list and magazine views (1.1) |
-| C | Open or close article contents (1.1 Beta 2) |
-| J / K | Move to the next or previous article, including in Book View (1.1 Beta 2) |
+| C | Open or close article contents (1.1) |
+| J / K | Move to the next or previous article, including in Book View (1.1) |
 | Enter | Open the selection |
 | S / M | Toggle the selected article’s star or read status |
 | F | Switch between feed text and the full article |
 | O / Ctrl+Shift+C | Open the original in your browser or copy its link |
 | F11 | Toggle Book View |
 | ← / → | Turn pages in Pages or Book View |
-| G | Preview pages or type a page number, then Enter to jump or Esc to cancel (1.1 Beta 3) |
-| Ctrl+Z | Undo a recent jump in Pages or Book View (1.1 Beta 3) |
+| G | Preview pages or type a page number, then Enter to jump or Esc to cancel (1.1) |
+| Ctrl+Z | Undo a recent jump in Pages or Book View (1.1) |
 | Ctrl+Plus / Ctrl+Minus / Ctrl+0 | Enlarge, reduce or reset article text |
 | / | Search all articles |
-| Ctrl+F | Search the library, or find text in the open article (1.1 Beta 2) |
-| Enter / Shift+Enter or F3 / Shift+F3 | Next or previous match in the article (1.1 Beta 2) |
+| Ctrl+F | Search the library, or find text in the open article (1.1) |
+| Enter / Shift+Enter or F3 / Shift+F3 | Next or previous match in the article (1.1) |
 | Ctrl+Shift+F | Filter articles or edit a smart folder (1.1) |
 | R or Ctrl+R | Refresh feeds |
 | Ctrl+1 / Ctrl+2 / Ctrl+3 | Open Unread, Library or Starred |
 | Ctrl+4 | Open Continue Reading (1.1) |
 | Ctrl+5 / Ctrl+6 | Open Today or Read Later (1.1) |
-| Ctrl+7 / Ctrl+8 | Open Morning Edition or History (1.1 Beta 2) |
-| ? / F1 | Open keyboard shortcuts (1.1 Beta 2) |
-| Ctrl+S | Save the photo in the image viewer (1.1 Beta 2) |
+| Ctrl+7 / Ctrl+8 | Open Morning Edition or History (1.1) |
+| ? / F1 | Open keyboard shortcuts (1.1) |
+| Ctrl+S | Save the photo in the image viewer (1.1) |
 | L | Save to or remove from Read Later (1.1) |
 | Ctrl+N / Ctrl+D | Add a feed or open Discover Feeds |
 | Ctrl+O | Import OPML |
@@ -287,7 +285,7 @@ neighboring article directly.
 
 ## Move the whole library
 
-In Beta 2, choose **Preferences → Back Up Library** and
+Choose **Preferences → Back Up Library** and
 pick a new filename. The unencrypted file contains subscriptions, folders,
 smart folders, article text, Read Later copies, stars, positions, read history
 and preferences. Treat it as private. Keep your Nostr key separately.
@@ -322,7 +320,7 @@ unchanged. A single valid copy is enough.
 Both methods cover subscriptions, folders and custom names. Each Nostr
 backup is manual and excludes article activity.
 
-Beta 2 adds a separate **Sync Reading Now** action in
+You can also choose **Sync Reading Now** in
 Nostr Backup. Use the same key on each Linux device. Sync on one, then
 the other, then the first again to exchange changes both ways. Each run
 merges matching stories and shares up to 160 recently changed article IDs,
@@ -334,11 +332,12 @@ backups. See the [snapshot protocol](docs/NOSTR_BACKUP_PROTOCOL.md) for details.
 
 ## Source code and development
 
-[Browse the 1.1 code](https://github.com/fagioli/FeedLizard-COSMIC/tree/codex/reading-experience)
-or [follow the commit history](https://github.com/fagioli/FeedLizard-COSMIC/commits/codex/reading-experience/).
+[Browse the 1.1.0 source](https://github.com/fagioli/FeedLizard-COSMIC/tree/v1.1.0)
+or [follow the commit history](https://github.com/fagioli/FeedLizard-COSMIC/commits/main/).
 
 | Release | Source code | Build and package tests |
 | --- | --- | --- |
+| [1.1.0 stable](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0) | [Tagged source](https://github.com/fagioli/FeedLizard-COSMIC/tree/v1.1.0) | [Release builds](https://github.com/fagioli/FeedLizard-COSMIC/actions/workflows/release.yml?query=branch%3Av1.1.0) |
 | [1.1 RC1 (build 2)](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-rc.1.2) | [`698dda4`](https://github.com/fagioli/FeedLizard-COSMIC/tree/v1.1.0-rc.1.2) | [RC1 workflow](https://github.com/fagioli/FeedLizard-COSMIC/actions/runs/52010304493) |
 | [1.1 Beta 4](https://github.com/fagioli/FeedLizard-COSMIC/releases/tag/v1.1.0-beta.4) | [`3cd07d3`](https://github.com/fagioli/FeedLizard-COSMIC/tree/v1.1.0-beta.4) | [Beta 4 workflow](https://github.com/fagioli/FeedLizard-COSMIC/actions/runs/51221186623) |
 

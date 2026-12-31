@@ -46,7 +46,7 @@ below and [add the applet in COSMIC Settings](#add-it-to-the-panel).
 
 ## Flatpak reader
 
-The applet runs on the host. For the published 1.0.0 Flatpak, use
+The applet runs on the host. Use [the 1.1.0 applet source](https://github.com/fagioli/FeedLizard-COSMIC/tree/v1.1.0) with the 1.1.0 Flatpak. For the older 1.0.0 Flatpak, use
 [the 1.0.0 applet source](https://github.com/fagioli/FeedLizard-COSMIC/tree/v1.0.0).
 Builds from this branch look for the [new application ID](DISTRIBUTION.md#application-identity-and-channel).
 The panel entry keeps its original name, so only install one applet version.

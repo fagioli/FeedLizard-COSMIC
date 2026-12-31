@@ -33,6 +33,12 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.1.0" date="2026-12-31" type="stable">
+      <description>
+        <p>Turn pages in Book View, preview a page before jumping and pick up where you left off. Find text inside an article and save photos for offline use.</p>
+        <p>Browse Morning Edition, save stories to Read Later and organize searches into smart folders. Fullscreen reading now adapts when display scaling changes on COSMIC.</p>
+      </description>
+    </release>
     <release version="1.1.0-rc.1.2" date="2026-12-26" type="development">
       <description>
         <p>Try animated page turns in Book View, faster searches across large libraries and improved COSMIC app discovery. This release candidate adds upgrade checks for libraries from 1.0.0.</p>
